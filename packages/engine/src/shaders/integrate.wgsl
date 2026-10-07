@@ -1,0 +1,10 @@
+  let i = gid.x;
+  if (i >= frame.vertCount) { return; }
+  var v = verts[i];
+  if (v.invMass <= 0.0) { return; }
+  let dt = frame.dt;
+  let vel = (v.pos - v.prevPos) * frame.damping;
+  v.prevPos = v.pos;
+  v.pos = v.pos + vel + frame.gravity * (dt * dt);
+  v.iterPos = v.pos;
+  verts[i] = v;
