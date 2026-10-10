@@ -17,6 +17,8 @@ export function defineShrinkwrapFromArtifact() {
       [BUFFER_LABELS.visHistogram]: { readback: true },
       [BUFFER_LABELS.gapStats]: { readback: true },
       [BUFFER_LABELS.gapHistogram]: { readback: true },
+      [BUFFER_LABELS.coverHistogram]: { readback: true },
+      [BUFFER_LABELS.foilCover]: { readback: true },
       [BUFFER_LABELS.checkStats]: { readback: true },
       [BUFFER_LABELS.symResult]: { readback: true },
       [BUFFER_LABELS.symPass]: { size: SYM_LEVELS.length * UNIFORM_STRIDE },

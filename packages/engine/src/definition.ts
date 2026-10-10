@@ -9,6 +9,7 @@ import {
   JUMP_BYTES,
   ADAPT_BYTES,
   CARVE_BYTES,
+  COVER_HIST_BINS,
   GAP_HIST_BINS,
   CHECK_BINS,
   CHECK_BIN_ENTRIES,
@@ -134,6 +135,9 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const targetGap = engine.buffer(engine.type("f32"), { label: BUFFER_LABELS.targetGap, count: LIMITS.MAX_TARGET_TRIS });
   const gapStats = engine.buffer(engine.type("GapStats"), { label: BUFFER_LABELS.gapStats, readback: true });
   const gapHistogram = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.gapHistogram, count: GAP_HIST_BINS, readback: true });
+  const foilCover = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilCover, count: LIMITS.MAX_TRIS, readback: true });
+  const coverHistogram = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.coverHistogram, count: COVER_HIST_BINS, readback: true });
+  const triNeighbors = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.triNeighbors, count: 3 * LIMITS.MAX_TRIS });
   const binCount = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.binCount, count: CHECK_BINS });
   const binTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.binTris, count: CHECK_BIN_ENTRIES });
   const binStart = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.binStart, count: CHECK_BINS });
@@ -542,6 +546,26 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       gapStats,
       gapHistogram,
     }, { params: wideParams, includes: ["geometry", "grid", "gap", "gapField"] }),
+    clearCover: program("clearCover", { foilCover, coverHistogram, triNeighbors }, { params: wideParams, includes: ["cover"] }),
+    linkTriangles: program("linkTriangles", {
+      tris: read(tris),
+      edges: read(edges),
+      edgeTriCount,
+      edgeTris: read(edgeTris),
+      triNeighbors,
+    }, { params: wideParams, includes: ["cover"] }),
+    measureCover: program("measureCover", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetVisibility: read(targetVisibility),
+      verts: read(verts),
+      tris: read(tris),
+      foilTri,
+      foilCover,
+      triNeighbors: read(triNeighbors),
+    }, { params: wideParams, includes: ["geometry", "grid", "gap", "gapField", "cover", "coverWalk"] }),
+    finalizeCover: program("finalizeCover", { counts, verts: read(verts), tris: read(tris), foilCover, coverHistogram }, { includes: ["cover"] }),
     clearCheck: program("clearCheck", { params: uniform(params), binCount, checkStats }, { size: cell, includes: ["grid", "check"] }),
     measureQuality: program("measureQuality", {
       params: uniform(params),
@@ -631,6 +655,9 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       targetGap,
       gapStats,
       gapHistogram,
+      foilCover,
+      coverHistogram,
+      triNeighbors,
       binCount,
       binTris,
       binStart,

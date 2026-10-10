@@ -39,8 +39,8 @@ export interface Appearance {
 
 /** Źródło koloru w shaderze: `RenderCamera.colorSource`. */
 const COLOR = { gray: 0, vertex: 1, texture: 2, visibility: 3, gap: 4 } as const;
-/** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza albo kryjąca. */
-const FOIL = { glass: 0, sheet: 1, solid: 2 } as const;
+/** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza, kryjąca albo w kolorach pokrycia. */
+const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3 } as const;
 /** `RenderCamera.activeObject`: obiekt, którego dotyczy zaznaczenie. */
 const OBJECT = { target: 0, foil: 1 } as const;
 /** Bajty rekordu `DrawArgs` w `triDraw`. */
@@ -392,17 +392,19 @@ out.color = vec4f(shaded, 1.0);`;
 
 /**
  * Folia w trybie kontroli: trójkąty przecinające inne (`foilCheck` bit 1) czerwone, igły (bit 2)
- * pomarańczowe, odwrócone (bit 4) fioletowe, reszta szara; zaznaczenie jak w innych trybach.
+ * pomarańczowe, odwrócone (bit 4) fioletowe, reszta szara. W trybie pokrycia ten sam program barwi
+ * trójkąt pokryciem (`foilCover`, bity f32). Zaznaczenie jak w innych trybach.
  */
 const FOIL_CHECK_VERTEX = /* wgsl */ `
 ${FOIL_VERTEX}
-out.flags = vec2u(foilCheck[vertexIndex / 3u], 0u);`;
+out.flags = vec2u(foilCheck[vertexIndex / 3u], foilCover[vertexIndex / 3u]);`;
 
 const FOIL_CHECK_FRAGMENT = /* wgsl */ `
 let normal = normalize(cross(dpdx(world), dpdy(world)));
 let toEye = normalize(camera.eye - world);
 ${WIRE}
-var shaded = checkColor(flags.x) * (0.45 + 0.55 * abs(dot(normal, toEye)));
+let base = select(checkColor(flags.x), coverColor(bitcast<f32>(flags.y)), camera.foilSource == ${FOIL.cover}u);
+var shaded = base * (0.45 + 0.55 * abs(dot(normal, toEye)));
 shaded = mix(shaded, vec3f(0.16, 0.17, 0.2), 0.45 * wire);
 if (camera.activeObject == ${OBJECT.foil}u) { shaded = highlight(shaded, ids, bary, fw); }
 out.color = vec4f(shaded, 1.0);`;
@@ -416,8 +418,8 @@ export type ObjectName = "target" | "foil";
 /** Wyświetlanie celu: wygląd modelu, szarość, widoczność z rzutów, odległość do folii (heat) albo ukryty. */
 export const TARGET_DISPLAYS = ["appearance", "gray", "visibility", "gap", "hidden"] as const;
 export type TargetDisplay = (typeof TARGET_DISPLAYS)[number];
-/** Wyświetlanie folii: półprzezroczysta z siatką, kryjąca, w kolorach rzutów arkusza, kontrola (samoprzecięcia, igły) albo ukryta. */
-export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "check", "hidden"] as const;
+/** Wyświetlanie folii: półprzezroczysta z siatką, kryjąca, w kolorach rzutów arkusza, kontrola (samoprzecięcia, igły), pokrycie (pole celu pod trójkątem / jego pole) albo ukryta. */
+export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "check", "cover", "hidden"] as const;
 export type FoilDisplay = (typeof FOIL_DISPLAYS)[number];
 
 /** Stan widoku, który renderer czyta w każdej klatce. */
@@ -709,6 +711,11 @@ export class Renderer {
       count: resources.foilCheck.compiledInfo.count,
       buffer: resources.foilCheck.gpu,
     });
+    const foilCover = engine.buffer(engine.type("u32"), {
+      label: "foilCover",
+      count: resources.foilCover.compiledInfo.count,
+      buffer: resources.foilCover.gpu,
+    });
     const checkVaryings = engine.type({
       position: "builtin_position",
       bary: "location0_vec3f",
@@ -725,6 +732,7 @@ export class Renderer {
         camera: { resource: camera, buffer: { type: "uniform" } },
         params: { resource: params, buffer: { type: "uniform" } },
         foilCheck: { resource: foilCheck, buffer: { type: "read-only-storage" } },
+        foilCover: { resource: foilCover, buffer: { type: "read-only-storage" } },
       },
       vertex: { params: engine.type({ vertexIndex: "vertex_index" }), returns: checkVaryings, code: FOIL_CHECK_VERTEX },
       fragment: {
@@ -846,7 +854,7 @@ export class Renderer {
     const view = this.view;
     const colorSource = { appearance: this.colorSource, gray: COLOR.gray, visibility: COLOR.visibility, gap: COLOR.gap, hidden: COLOR.gray }[view.target];
     // Bez wgranego arkusza tryb sheet rysuje folię jak glass.
-    const foilSource = view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : FOIL.glass;
+    const foilSource = view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : FOIL.glass;
     this.camera.write({
       viewProj: camera.viewProj(texture.width / texture.height),
       eye: camera.eye(),
@@ -901,7 +909,7 @@ export class Renderer {
         },
         (pass) => {
           if (visible.target) drawObject(pass, "target", this.program);
-          if (visible.foil) drawObject(pass, "foil", view.foil === "check" ? this.foil.check : this.foil.program);
+          if (visible.foil) drawObject(pass, "foil", view.foil === "check" || view.foil === "cover" ? this.foil.check : this.foil.program);
         },
       );
       // Pick tylko na żądanie i tylko dla aktywnego obiektu: przy aktywnym celu klik przechodzi przez

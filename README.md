@@ -256,6 +256,22 @@ Test (`test/gap.ts`): cel to sfera R = 0.5, folia to icosfera o wierzchołkach n
 
 GUI liczy to po każdej budowie folii: panel pokazuje maksimum, średnią i liczbę trójkątów celu głębiej niż pas, tryb wyświetlania celu `gap` koloruje cel odległością ponad skin (`heat` od 0 do 4 h, głębiej niż pas fioletowo). Policjant przy res 128: maksimum 4.4 h pod połą płaszcza, średnia 0.88 h przy s = 0.6 h.
 
+## Pokrycie folii
+
+Odległość mówi, jak daleko folia leży od celu; pokrycie mówi, czy gęstość folii pasuje do celu. Każda próbka widocznego celu oddaje swoje pole najbliższemu trójkątowi folii, a pokrycie trójkąta to suma tego pola przez jego pole: rozciągnięcie rzutu folii na cel (najbliższy punkt).
+
+- ≈ 1: trójkąt leży nad celem jak on sam (na wypukłości R mniej, (R / (R + s))², we wklęsłości więcej);
+- ≫ 1: pod trójkątem jest więcej celu niż on: wypustka, zmarszczki, za rzadka folia (kandydat do podziału);
+- ≈ 0: trójkąt rozpięty nad pustką albo nad celem zakrytym (próg widoczności z histogramu celu; bez analizy widoczność jest nieznana i liczy się cały cel).
+
+1. `clearCover`, `clearFlips`, `linkEdges`, `linkTriangles`: zerowanie sum i sąsiedzi trójkąta przez krawędź (`triNeighbors`) z list krawędź → trójkąty.
+2. `measureCover`: trójkąt celu dzieli się na n² trójkątów o boku najwyżej `COVER_STEP` · h (n ≤ `COVER_MAX_DIV`), środek każdego oddaje 1/n² pola najbliższemu trójkątowi folii (`foilCover`, stały przecinek 2^28). Najbliższy: kandydat z ośmiu komórek `foilTri` jak w `measureGap`, potem zejście po sąsiadach, dopóki któryś jest bliżej. Bez zejścia trójkąty mniejsze od komórki nigdy nie były najbliższe: jednolita folia anteny miała 49 % pola z pokryciem 0, z zejściem 0 %.
+3. `finalizeCover`: pokrycie w miejscu sumy (bity f32) i histogram log₂ pokrycia na [−4, 4] ważony polem folii (`coverHistogram`).
+
+Test (`test/cover.ts`): cel icosfera R = 0.5, folia ta sama siatka przeskalowana do R + s, więc każda ściana ma pokrycie (R / (R + s))²; GPU do 0.1 % na każdej ścianie, także dla drobnej folii (L5 przy res 64, trójkąty mniejsze od komórki). Zakryta połowa celu daje 0 na folii nad nią. Rzadka folia (L2) nad gęstym celem (L4): zgodność z CPU (te same próbki, dokładnie najbliższa ściana) do 0.05 % na ścianę. Płaszczyzna z dwóch dużych trójkątów pod drobną folią: pokrycie 1 na każdej ścianie. Zawsze Σ pokrycie · pole folii = pole widocznego celu.
+
+GUI: tryb folii `cover` (niebieski mało celu, szary 1, czerwony dużo, skala log₂ ±4) i histogram w panelu info z udziałem pola folii poniżej ½ i powyżej 2. Przy res 256 antena: < ½ 0.5–0.8 %, > 2 0 %; policjant: < ½ 3.6 %, > 2 25–28 %; agent przy res 192: pokrycie 0 na 22 % pola folii.
+
 ## Odchyłka cięciw
 
 Wierzchołki folii leżą na d = skin, ale trójkąty są cięciwami. Na wypukłości schodzą pod skin, a nad zapchanym rowkiem wychodzą ponad. Ta odchyłka jest kryterium adaptacji remeshu: tam, gdzie cięciwy trzymają poziom, siatka może być rzadka.

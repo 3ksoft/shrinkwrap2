@@ -4,6 +4,7 @@
 // Dalej: GLB z teksturą (UV + obraz; webp dekoduje dopiero przeglądarka, więc tu idzie
 // syntetyczna szachownica), największy PLY z katalogu (limity buforów, kolory wierzchołków)
 // i ustawianie widoku wzdłuż osi dla gizma.
+import { COVER_HIST_BINS, COVER_HIST_LOG2 } from "@shrinkwrap/engine";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { create, globals } from "webgpu";
@@ -210,6 +211,19 @@ function checker(n: number, a: number[], b: number[]) {
   const { ids } = await pickAt(3);
   check(ids.every((id) => id >= 1 && id <= mesh.positions.length / 3), `pick przez folię trafia ścianę celu: [${ids.join(", ")}]`);
   {
+    // Pokrycie bez analizy (widoczność nieznana, liczy się cały cel): histogram zbiera całe pole folii, a folia
+    // dociągnięta do kapelusza leży nad celem jak on sam, więc połowa pola ma pokrycie między ½ a 2.
+    const total = current.cover.reduce((a, b) => a + b, 0);
+    let sum = 0;
+    const k = current.cover.findIndex((a) => (sum += a) >= total / 2);
+    const median = 2 ** (((k + 0.5) / COVER_HIST_BINS) * 2 * COVER_HIST_LOG2 - COVER_HIST_LOG2);
+    check(Math.abs(total - current.area) < 1e-3 * current.area && median > 0.5 && median < 2, `pokrycie: Σ ${total.toFixed(4)} = pole folii ${current.area.toFixed(4)}, mediana ${median.toFixed(2)}`);
+    renderer.view.foil = "cover";
+    const covered = await frame(3);
+    check(covered.mean.join() !== wrapped.mean.join(), `folia w kolorach pokrycia: rgb ${wrapped.mean} → ${covered.mean}`);
+    renderer.view.foil = "glass";
+  }
+  {
     // Aktywna folia: pick trafia jej wierzchołki, a zaznaczona ściana świeci na folii.
     renderer.view.active = "foil";
     sw.select([0, 0, 0]);
@@ -226,6 +240,8 @@ function checker(n: number, a: number[], b: number[]) {
     renderer.view.active = "target";
   }
   renderer.view.foil = "hidden";
+  // Kapelusz wczytany ponownie bez analizy ma widoczność nieznaną (−1).
+  await sw.analyzeTarget();
   renderer.view.target = "visibility";
   const seen = await frame(3);
   renderer.view.target = "appearance";

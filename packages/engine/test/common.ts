@@ -244,8 +244,19 @@ export async function uploadFoil(timing: Timing, foil: Mesh) {
   foil.verts.forEach((pos, id) => r.verts.encodeInto({ pos, invMass: 1, prevPos: pos, id, iterPos: pos }, view, id * stride));
   device.queue.writeBuffer(r.verts.gpu, 0, staging);
   device.queue.writeBuffer(r.tris.gpu, 0, new Uint32Array(foil.tris.flat()));
-  r.counts.write({ vertCount: foil.verts.length, edgeCount: 0, triCount: foil.tris.length });
-  await run(timing, [["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })]]);
+  // Krawędzie z trójkątów i lista sąsiadów (CSR), jak po budowie folii na GPU.
+  const edges = new Map<string, [number, number]>();
+  for (const t of foil.tris) for (let s = 0; s < 3; s++) {
+    const [a, b] = [Math.min(t[s]!, t[(s + 1) % 3]!), Math.max(t[s]!, t[(s + 1) % 3]!)];
+    edges.set(`${a},${b}`, [a, b]);
+  }
+  const edgeStride = r.edges.compiledInfo.physicalStride;
+  const edgeStaging = new ArrayBuffer(edgeStride * Math.max(edges.size, 1));
+  const edgeView = new DataView(edgeStaging);
+  [...edges.values()].forEach(([a, b], k) => r.edges.encodeInto({ a, b, rest: 0, lambda: 0, corr: [0, 0, 0] }, edgeView, k * edgeStride));
+  device.queue.writeBuffer(r.edges.gpu, 0, edgeStaging);
+  r.counts.write({ vertCount: foil.verts.length, edgeCount: edges.size, triCount: foil.tris.length });
+  await run(timing, [["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })], ...adjacencyPasses()]);
 }
 
 export interface ChordStats {

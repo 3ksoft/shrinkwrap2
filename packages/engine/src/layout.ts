@@ -90,6 +90,15 @@ export const NEEDLE_QUALITY = 0.1;
 export const SHORT_EDGE = 0.05;
 export const CHECK_BINS = Math.ceil(LIMITS.MAX_GRID_RES / CHECK_BIN) ** 3;
 export const GAP_HIST_MAX = 8;
+/**
+ * Pokrycie folii (pole widocznego celu przypisane trójkątowi folii / jego pole): histogram ważony polem folii
+ * na log₂ pokrycia w [−COVER_HIST_LOG2, COVER_HIST_LOG2]. Te same liczby w `includes/cover.wgsl`.
+ */
+export const COVER_HIST_BINS = 32;
+export const COVER_HIST_LOG2 = 4;
+/** Krok próbek celu w h i największy podział boku trójkąta celu; te same liczby w `includes/cover.wgsl`. */
+export const COVER_STEP = 0.25;
+export const COVER_MAX_DIV = 64;
 /** Pole trójkąta w histogramie jako u32: pole · 2^24 (cel mieści się w [-1, 1]³). */
 export const VIS_HIST_AREA_SCALE = 1 << 24;
 /** Podłoga skinu w ułamku h; ta sama wartość co `SKIN_FLOOR` w `includes/grid.wgsl`. */
@@ -162,6 +171,10 @@ export const SHADER_NAMES = [
   "splatFoil",
   "splatFoilNearest",
   "measureGap",
+  "clearCover",
+  "measureCover",
+  "linkTriangles",
+  "finalizeCover",
   "clearCheck",
   "measureQuality",
   "countBins",
@@ -173,7 +186,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -210,6 +223,9 @@ export const BUFFER_LABELS = {
   targetGap: "targetGap",
   gapStats: "gapStats",
   gapHistogram: "gapHistogram",
+  foilCover: "foilCover",
+  coverHistogram: "coverHistogram",
+  triNeighbors: "triNeighbors",
   binCount: "binCount",
   binTris: "binTris",
   binStart: "binStart",

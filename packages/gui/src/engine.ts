@@ -11,6 +11,7 @@ import {
   RELAX_ROUNDS,
   FLIP_ROUNDS,
   BALANCE_ROUNDS,
+  COVER_HIST_BINS,
   GAP_HIST_BINS,
   CHECK_BIN,
   GAP_HIST_MAX,
@@ -66,6 +67,8 @@ export interface FoilStats {
   gap: { max: number; mean: number; unreached: number };
   /** Kontrola siatki: pary trójkątów, które się przecinają, igły, najgorsza jakość, przepełnione kubełki. */
   check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number; shortEdges: number };
+  /** Pokrycie: pole folii w koszykach log₂(pole widocznego celu najbliższego trójkątowi / pole trójkąta), COVER_HIST_BINS na [−COVER_HIST_LOG2, COVER_HIST_LOG2]; pokrycie 0 w pierwszym. */
+  cover: number[];
 }
 
 type ParamsRecord = {
@@ -182,6 +185,8 @@ export async function createEngine() {
       params.targetTriCount = tris;
       params.selectedVertices = [0, 0, 0];
       writeParams();
+      // Bez analizy widoczność jest nieznana (−1): pokrycie folii liczy wtedy cały cel.
+      device.queue.writeBuffer(resources.targetVisibility.gpu, 0, new Float32Array(tris).fill(-1));
       analyzed = false;
     },
 
@@ -334,6 +339,13 @@ export async function createEngine() {
           pass.run(programs.splatFoil, { indirectBuffer: resources.triDispatch });
           pass.run(programs.splatFoilNearest, { indirectBuffer: resources.triDispatch });
           pass.run(programs.measureGap, { workgroups: wideWorkgroups(params.targetTriCount) });
+          // Pokrycie: pole widocznego celu na trójkąt folii (najbliższy z tych samych kandydatów) do jego pola.
+          pass.run(programs.clearCover, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+          pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.measureCover, { workgroups: wideWorkgroups(params.targetTriCount) });
+          pass.run(programs.finalizeCover, { indirectBuffer: resources.triDispatch });
           // Samoprzecięcia i igły: niezmienniki siatki, które będą pilnować każdej operacji na niej.
           const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
           pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
@@ -345,13 +357,14 @@ export async function createEngine() {
           pass.run(programs.checkAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
         });
       });
-      const [counts, stats, mud, gapStats, gapBins, checkStats] = await Promise.all([
+      const [counts, stats, mud, gapStats, gapBins, checkStats, coverBins] = await Promise.all([
         resources.counts.readback({ dropIfBusy: false }),
         resources.meshStats.readback({ dropIfBusy: false }),
         resources.mudStats.readback({ dropIfBusy: false }),
         resources.gapStats.readback({ dropIfBusy: false }),
         resources.gapHistogram.readback({ dropIfBusy: false, count: GAP_HIST_BINS }),
         resources.checkStats.readback({ dropIfBusy: false }),
+        resources.coverHistogram.readback({ dropIfBusy: false, count: COVER_HIST_BINS }),
       ]);
       const check = checkStats as FoilStats["check"];
       const { maxDist, unreached } = gapStats as { maxDist: number; unreached: number };
@@ -366,6 +379,7 @@ export async function createEngine() {
         h,
         gap: { max: new Float32Array(new Uint32Array([maxDist]).buffer)[0]! / h, mean, unreached },
         check: { ...check, minQuality: new Float32Array(new Uint32Array([check.minQuality]).buffer)[0]! },
+        cover: (coverBins as number[]).map((a) => a / VIS_HIST_AREA_SCALE),
       } as FoilStats;
     },
 

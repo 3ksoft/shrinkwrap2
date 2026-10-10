@@ -4,6 +4,7 @@ import { ADAPT_TOLERANCE, PULL_OFFSET, VIS_HIST_MAX } from "@shrinkwrap/engine";
 import { OrbitCamera } from "./camera";
 import Gizmo from "./Gizmo.vue";
 import HelpPanel from "./HelpPanel.vue";
+import CoverHistogram from "./CoverHistogram.vue";
 import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
 import { loadModel, parseModel, type TargetMesh } from "./mesh";
@@ -396,6 +397,7 @@ onUnmounted(() => {
         <span :style="{ color: COLORS.needle }" title="orange: quality 4√3·area/Σ edge² below 0.1">■ needles {{ foil.check.needles }}</span> ·
         <span title="triangles with an edge shorter than 0.05 h (not colored, mostly needles too)">short edges {{ foil.check.shortEdges }}</span> · worst quality {{ foil.check.minQuality.toFixed(3) }}
       </div>
+      <CoverHistogram :bins="foil.cover" />
       <div v-if="foilIssues" class="error">{{ foilIssues }}</div>
     </template>
     <template v-if="ui.selection.some((id) => id > 0)">
