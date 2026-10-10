@@ -4,11 +4,27 @@ import {
   BUFFER_LABELS,
   CELL_GROUP,
   INCLUDE_NAMES,
+  FOIL_DRAWS,
   ITERATION_BYTES,
+  JUMP_BYTES,
+  ADAPT_BYTES,
+  CARVE_BYTES,
+  GAP_HIST_BINS,
+  CHECK_BINS,
+  CHECK_BIN_CAP,
+  SCAN_GROUP,
+  VIS_VIEWS,
+  ADAPT_LEVELS,
+  JUMP_STEPS,
   LIMITS,
   LINE_GROUP,
   MAX_PARTIALS,
   REDUCE_GROUP,
+  SYM_LEVELS,
+  SYM_OFFSETS,
+  SYM_PASS_BYTES,
+  SYM_THETAS,
+  VIS_HIST_BINS,
   SHADER_NAMES,
   SWEEP_BYTES,
   UNIFORM_STRIDE,
@@ -51,7 +67,8 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     label: BUFFER_LABELS.edges,
     count: LIMITS.MAX_EDGES,
   });
-  const frame = engine.buffer(engine.type("Frame"), { label: BUFFER_LABELS.frame });
+  const params = engine.buffer(engine.type("Params"), { label: BUFFER_LABELS.params });
+  const counts = engine.buffer(engine.type("Counts"), { label: BUFFER_LABELS.counts, readback: true });
   const iteration = engine.buffer(engine.type("Iteration"), {
     label: BUFFER_LABELS.iteration,
     size: LIMITS.MAX_ITERATIONS * UNIFORM_STRIDE,
@@ -61,12 +78,13 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const targetVerts = engine.buffer(engine.type("TargetVertex"), {
     label: BUFFER_LABELS.targetVerts,
     count: LIMITS.MAX_TARGET_VERTS,
+    representation: "packed",
   });
   const targetTris = engine.buffer(engine.type("TargetTri"), {
     label: BUFFER_LABELS.targetTris,
     count: LIMITS.MAX_TARGET_TRIS,
+    representation: "packed",
   });
-  const grid = engine.buffer(engine.type("Grid"), { label: BUFFER_LABELS.grid });
   const sweep = engine.buffer(engine.type("Sweep"), {
     label: BUFFER_LABELS.sweep,
     size: 3 * UNIFORM_STRIDE,
@@ -79,6 +97,71 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   });
   const mudStats = engine.buffer(engine.type("MudStats"), {
     label: BUFFER_LABELS.mudStats,
+    readback: true,
+  });
+
+  const cellVert = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.cellVert, count: cells });
+  const tris = engine.buffer(engine.type("Tri"), { label: BUFFER_LABELS.tris, count: LIMITS.MAX_TRIS });
+  const meshStats = engine.buffer(engine.type("MeshStats"), {
+    label: BUFFER_LABELS.meshStats,
+    readback: true,
+  });
+  const triDispatch = engine.buffer(engine.type("DispatchArgs"), { label: BUFFER_LABELS.triDispatch });
+  const chordStats = engine.buffer(engine.type("ChordStats"), {
+    label: BUFFER_LABELS.chordStats,
+    readback: true,
+  });
+  const triDraw = engine.buffer(engine.type("DrawArgs"), { label: BUFFER_LABELS.triDraw, count: FOIL_DRAWS });
+
+  const skin = engine.buffer(engine.type("f32"), { label: BUFFER_LABELS.skin, count: cells });
+  const nearTri = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.nearTri, count: cells });
+  const nearA = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.nearA, count: cells });
+  const nearB = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.nearB, count: cells });
+  const jump = engine.buffer(engine.type("Jump"), {
+    label: BUFFER_LABELS.jump,
+    size: JUMP_STEPS.length * UNIFORM_STRIDE,
+  });
+  const adaptPass = engine.buffer(engine.type("AdaptPass"), {
+    label: BUFFER_LABELS.adaptPass,
+    size: ADAPT_LEVELS * UNIFORM_STRIDE,
+  });
+  const carvePass = engine.buffer(engine.type("CarvePass"), {
+    label: BUFFER_LABELS.carvePass,
+    size: VIS_VIEWS.length * UNIFORM_STRIDE,
+  });
+  const foilDist = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilDist, count: cells });
+  const foilTri = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilTri, count: cells });
+  const targetGap = engine.buffer(engine.type("f32"), { label: BUFFER_LABELS.targetGap, count: LIMITS.MAX_TARGET_TRIS });
+  const gapStats = engine.buffer(engine.type("GapStats"), { label: BUFFER_LABELS.gapStats, readback: true });
+  const gapHistogram = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.gapHistogram, count: GAP_HIST_BINS, readback: true });
+  const binCount = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.binCount, count: CHECK_BINS });
+  const binTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.binTris, count: CHECK_BINS * CHECK_BIN_CAP });
+  const foilCheck = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilCheck, count: LIMITS.MAX_TRIS });
+  const checkStats = engine.buffer(engine.type("CheckStats"), { label: BUFFER_LABELS.checkStats, readback: true });
+  const vertDegree = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.vertDegree, count: LIMITS.MAX_VERTS });
+  const pullDir = engine.buffer(engine.type("vec4f"), { label: BUFFER_LABELS.pullDir, count: LIMITS.MAX_VERTS });
+  const pullPush = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.pullPush, count: LIMITS.MAX_VERTS });
+  const cellLevel = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.cellLevel, count: cells });
+  const blockVis = engine.buffer(engine.type("f32"), { label: BUFFER_LABELS.blockVis, count: cells });
+  const visibility = engine.buffer(engine.type("f32"), { label: BUFFER_LABELS.visibility, count: cells });
+  const targetVisibility = engine.buffer(engine.type("f32"), {
+    label: BUFFER_LABELS.targetVisibility,
+    count: LIMITS.MAX_TARGET_TRIS,
+  });
+  const visHistogram = engine.buffer(engine.type("au32"), {
+    label: BUFFER_LABELS.visHistogram,
+    count: VIS_HIST_BINS,
+    readback: true,
+  });
+  const symPass = engine.buffer(engine.type("SymPass"), {
+    label: BUFFER_LABELS.symPass,
+    size: SYM_LEVELS.length * UNIFORM_STRIDE,
+  });
+  const symScores = engine.buffer(engine.type("f32"), { label: BUFFER_LABELS.symScores, count: SYM_THETAS * SYM_OFFSETS });
+  const symResult = engine.buffer(engine.type("SymResult"), { label: BUFFER_LABELS.symResult, readback: true });
+  const visStats = engine.buffer(engine.type("VisStats"), { label: BUFFER_LABELS.visStats, readback: true });
+  const wrapStats = engine.buffer(engine.type("WrapStats"), {
+    label: BUFFER_LABELS.wrapStats,
     readback: true,
   });
 
@@ -106,6 +189,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     nwg: "num_workgroups",
   });
   const finalizeParams = engine.type({ lix: "local_invocation_index" });
+  const wideParams = engine.type({ gid: "global_invocation_id", nwg: "num_workgroups" });
 
   type Size = number | readonly [number, number, number];
   const program = (
@@ -129,11 +213,11 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const line = [LINE_GROUP, LINE_GROUP, 1] as const;
 
   const programs = {
-    integrate: program("integrate", { frame: uniform(frame), verts }),
-    resetLambda: program("resetLambda", { frame: uniform(frame), edges }),
-    solveDistance: program("solveDistance", { frame: uniform(frame), verts: read(verts), edges }),
+    integrate: program("integrate", { params: uniform(params), counts, verts }),
+    resetLambda: program("resetLambda", { counts, edges }),
+    solveDistance: program("solveDistance", { params: uniform(params), counts, verts: read(verts), edges }),
     chebyshev: program("chebyshev", {
-      frame: uniform(frame),
+      counts,
       iteration: dynamic(iteration, ITERATION_BYTES),
       adjacency: read(adjacency),
       vertEdges: read(vertEdges),
@@ -142,42 +226,312 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     }),
     clearStats: program("clearStats", { stats }),
     measureResidual: program("measureResidual", {
-      frame: uniform(frame),
+      counts,
       verts: read(verts),
       edges: read(edges),
       stats,
     }),
-    clearGrid: program("clearGrid", { grid: uniform(grid), dist, air, mudStats }, {
+    clearGrid: program("clearGrid", { params: uniform(params), dist, air, skin, nearTri, mudStats }, {
       size: cell,
       includes: ["grid"],
     }),
     splatDistance: program("splatDistance", {
-      grid: uniform(grid),
+      params: uniform(params),
       targetVerts: read(targetVerts),
       targetTris: read(targetTris),
       dist,
-    }, { includes: ["geometry", "grid"] }),
-    seedAir: program("seedAir", { grid: uniform(grid), dist, air }, {
+    }, { params: wideParams, includes: ["geometry", "grid"] }),
+    seedAir: program("seedAir", { params: uniform(params), dist, skin: read(skin), air }, {
       size: cell,
       includes: ["grid"],
     }),
     floodAxis: program("floodAxis", {
-      grid: uniform(grid),
+      params: uniform(params),
       sweep: dynamic(sweep, SWEEP_BYTES),
       dist,
+      skin: read(skin),
       air,
       mudStats,
     }, { size: line, includes: ["grid"] }),
-    measureMud: program("measureMud", { grid: uniform(grid), dist, air: read(air), partials }, {
+    carveView: program("carveView", {
+      params: uniform(params),
+      carvePass: dynamic(carvePass, CARVE_BYTES),
+      dist,
+      skin: read(skin),
+      air,
+    }, { size: cell, includes: ["grid", "visibility", "carve"] }),
+    repairMud: program("repairMud", { params: uniform(params), dist, skin, air: read(air), mudStats }, {
+      size: cell,
+      includes: ["grid", "mesh"],
+    }),
+    seedNearAir: program("seedNearAir", { params: uniform(params), air: read(air), nearAir: nearA, wrapStats }, {
+      size: cell,
+      includes: ["grid"],
+    }),
+    jumpFlood: program("jumpFlood", {
+      params: uniform(params),
+      jump: dynamic(jump, JUMP_BYTES),
+      dist,
+      nearSrc: read(nearA),
+      nearDst: nearB,
+    }, { size: cell, includes: ["grid", "jump"] }),
+    splatNearest: program("splatNearest", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      dist,
+      nearTri,
+    }, { params: wideParams, includes: ["geometry", "grid"] }),
+    seedNearTarget: program("seedNearTarget", { params: uniform(params), nearTri, nearCell: nearA }, {
+      size: cell,
+      includes: ["grid"],
+    }),
+    jumpFloodAll: program("jumpFloodAll", {
+      params: uniform(params),
+      jump: dynamic(jump, JUMP_BYTES),
+      nearSrc: read(nearA),
+      nearDst: nearB,
+    }, { size: cell, includes: ["grid", "jump"] }),
+    markHidden: program("markHidden", {
+      params: uniform(params),
+      dist,
+      skin,
+      nearCell: read(nearA),
+      nearTri,
+      targetVisibility: read(targetVisibility),
+    }, { size: cell, includes: ["grid", "visibility"] }),
+    measureBurial: program("measureBurial", {
+      params: uniform(params),
+      dist,
+      skin: read(skin),
+      air: read(air),
+      nearAir: read(nearA),
+      wrapStats,
+    }, { size: cell, includes: ["grid", "mesh"] }),
+    clearVisibility: program("clearVisibility", { visStats }),
+    measureVisibility: program("measureVisibility", { params: uniform(params), dist, visibility, visStats }, {
+      size: cell,
+      includes: ["grid", "visibility"],
+    }),
+    bakeVisibility: program("bakeVisibility", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      visibility: read(visibility),
+      visStats,
+      targetVisibility,
+    }, { params: wideParams, includes: ["grid"] }),
+    clearVisHistogram: program("clearVisHistogram", { visHistogram }),
+    histogramVisibility: program("histogramVisibility", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetVisibility: read(targetVisibility),
+      visHistogram,
+    }, { params: wideParams }),
+    clearSymmetry: program("clearSymmetry", { symResult }),
+    symmetryScore: program("symmetryScore", {
+      params: uniform(params),
+      symPass: dynamic(symPass, SYM_PASS_BYTES),
+      symResult: read(symResult),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      dist,
+      symScores,
+    }, { params: reduceParams, includes: ["grid", "visibility", "reduce"] }),
+    symmetryBest: program("symmetryBest", {
+      symPass: dynamic(symPass, SYM_PASS_BYTES),
+      symScores: read(symScores),
+      symResult,
+    }, { size: REDUCE_GROUP, params: finalizeParams, includes: ["argmin"] }),
+    measureMud: program("measureMud", { params: uniform(params), dist, skin: read(skin), air: read(air), partials }, {
       size: cell,
       params: reduceParams,
       includes: ["grid", "density", "reduce"],
     }),
-    finalizeMud: program("finalizeMud", { grid: uniform(grid), partials: read(partials), mudStats }, {
+    finalizeMud: program("finalizeMud", { params: uniform(params), partials: read(partials), mudStats }, {
       size: REDUCE_GROUP,
       params: finalizeParams,
       includes: ["grid", "reduce"],
     }),
+    clearMesh: program("clearMesh", { counts, meshStats }),
+    seedAdapt: program("seedAdapt", {
+      params: uniform(params),
+      air: read(air),
+      nearTri,
+      targetVisibility: read(targetVisibility),
+      cellLevel,
+      blockVis,
+    }, { size: cell, includes: ["grid", "mesh"] }),
+    collapseBlocks: program("collapseBlocks", {
+      params: uniform(params),
+      adaptPass: dynamic(adaptPass, ADAPT_BYTES),
+      dist,
+      skin: read(skin),
+      air: read(air),
+      cellLevel,
+      blockVis,
+    }, { size: cell, includes: ["grid", "mesh", "octree", "nets"] }),
+    balanceLeaves: program("balanceLeaves", {
+      params: uniform(params),
+      adaptPass: dynamic(adaptPass, ADAPT_BYTES),
+      air: read(air),
+      cellLevel,
+    }, { size: cell, includes: ["grid", "mesh", "octree"] }),
+    buildVertices: program("buildVertices", {
+      params: uniform(params),
+      dist,
+      skin: read(skin),
+      air: read(air),
+      cellLevel: read(cellLevel),
+      cellVert,
+      verts,
+      counts,
+      meshStats,
+    }, { size: cell, includes: ["grid", "mesh", "octree", "nets", "field"] }),
+    buildTriangles: program("buildTriangles", {
+      params: uniform(params),
+      air: read(air),
+      cellLevel: read(cellLevel),
+      cellVert: read(cellVert),
+      verts: read(verts),
+      tris,
+      edges,
+      counts,
+      meshStats,
+    }, { size: cell, includes: ["grid", "mesh", "octree", "edge"] }),
+    countNonManifold: program("countNonManifold", {
+      params: uniform(params),
+      air: read(air),
+      meshStats,
+    }, { size: cell, includes: ["grid", "mesh"] }),
+    clearAdjacency: program("clearAdjacency", { adjacency, vertDegree }, { params: wideParams }),
+    countAdjacency: program("countAdjacency", { counts, edges: read(edges), vertDegree }, { params: wideParams }),
+    scanAdjacency: program("scanAdjacency", { counts, vertDegree, adjacency }, {
+      size: SCAN_GROUP,
+      params: finalizeParams,
+      includes: ["scan"],
+    }),
+    fillAdjacency: program("fillAdjacency", { counts, edges: read(edges), adjacency: read(adjacency), vertDegree, vertEdges }, {
+      params: wideParams,
+    }),
+    sortAdjacency: program("sortAdjacency", { counts, adjacency: read(adjacency), vertEdges }, { params: wideParams }),
+    checkAdjacency: program("checkAdjacency", {
+      counts,
+      edges: read(edges),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      checkStats,
+    }, { params: wideParams }),
+    relaxFoil: program("relaxFoil", {
+      params: uniform(params),
+      verts,
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edges: read(edges),
+      nearTri,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      pullDir: read(pullDir),
+    }, { params: wideParams, includes: ["geometry", "grid", "pull", "relax"] }),
+    commitRelax: program("commitRelax", { counts, verts }, { params: wideParams }),
+    pullFoil: program("pullFoil", {
+      params: uniform(params),
+      counts,
+      verts,
+      nearTri,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      skin: read(skin),
+      air: read(air),
+      pullDir,
+    }, { params: wideParams, includes: ["geometry", "grid", "pull", "pullStart"] }),
+    pushChords: program("pushChords", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      nearTri,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      pullPush,
+    }, { includes: ["geometry", "grid", "pull", "pullScale"] }),
+    pushVerts: program("pushVerts", { params: uniform(params), counts, verts, pullPush, pullDir }, {
+      params: wideParams,
+      includes: ["pullScale"],
+    }),
+    restEdges: program("restEdges", { counts, verts: read(verts), edges }, { params: wideParams }),
+    prepareDispatch: program("prepareDispatch", { counts, triDispatch, triDraw }),
+    measureMesh: program("measureMesh", { counts, verts: read(verts), tris: read(tris), partials }, {
+      params: reduceParams,
+      includes: ["reduce"],
+    }),
+    finalizeMesh: program("finalizeMesh", { counts, partials: read(partials), meshStats }, {
+      size: REDUCE_GROUP,
+      params: finalizeParams,
+      includes: ["reduce"],
+    }),
+    clearGap: program("clearGap", { params: uniform(params), foilDist, foilTri, gapStats, gapHistogram }, {
+      size: cell,
+      includes: ["grid", "gap"],
+    }),
+    splatFoil: program("splatFoil", { params: uniform(params), counts, verts: read(verts), tris: read(tris), foilDist }, {
+      includes: ["geometry", "grid", "gap"],
+    }),
+    splatFoilNearest: program("splatFoilNearest", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      foilDist,
+      foilTri,
+    }, { includes: ["geometry", "grid", "gap"] }),
+    measureGap: program("measureGap", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      verts: read(verts),
+      tris: read(tris),
+      foilTri,
+      targetGap,
+      gapStats,
+      gapHistogram,
+    }, { params: wideParams, includes: ["geometry", "grid", "gap", "gapField"] }),
+    clearCheck: program("clearCheck", { params: uniform(params), binCount, checkStats }, { size: cell, includes: ["grid", "check"] }),
+    measureQuality: program("measureQuality", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      dist,
+      skin: read(skin),
+      air: read(air),
+      foilCheck,
+      checkStats,
+    }, { includes: ["grid", "mesh", "field", "check"] }),
+    binFoil: program("binFoil", { params: uniform(params), counts, verts: read(verts), tris: read(tris), binCount, binTris, checkStats }, {
+      includes: ["grid", "check"],
+    }),
+    intersectFoil: program("intersectFoil", {
+      params: uniform(params),
+      verts: read(verts),
+      tris: read(tris),
+      binCount,
+      binTris: read(binTris),
+      foilCheck,
+      checkStats,
+    }, { size: cell, includes: ["grid", "check"] }),
+    clearChord: program("clearChord", { chordStats }),
+    measureChord: program("measureChord", {
+      params: uniform(params),
+      counts,
+      dist,
+      skin: read(skin),
+      air: read(air),
+      verts: read(verts),
+      tris: read(tris),
+      chordStats,
+    }, { includes: ["grid", "mesh", "field"] }),
   } satisfies Record<ShaderName, unknown>;
 
   return {
@@ -187,17 +541,52 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       adjacency,
       vertEdges,
       edges,
-      frame,
+      params,
+      counts,
       iteration,
       stats,
       targetVerts,
       targetTris,
-      grid,
       sweep,
       dist,
       air,
       partials,
       mudStats,
+      cellVert,
+      tris,
+      meshStats,
+      triDispatch,
+      triDraw,
+      chordStats,
+      skin,
+      nearTri,
+      nearA,
+      nearB,
+      jump,
+      adaptPass,
+      carvePass,
+      foilDist,
+      foilTri,
+      targetGap,
+      gapStats,
+      gapHistogram,
+      binCount,
+      binTris,
+      foilCheck,
+      checkStats,
+      pullPush,
+      pullDir,
+      vertDegree,
+      cellLevel,
+      blockVis,
+      wrapStats,
+      visibility,
+      visStats,
+      targetVisibility,
+      visHistogram,
+      symPass,
+      symScores,
+      symResult,
     },
     programs,
   } as const;

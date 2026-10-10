@@ -7,7 +7,13 @@
   "scripts": {
     "artifact:build": "bun run ./scripts/build-artifact.ts",
     "typecheck": "tsgo --noEmit",
-    "test:mud": "bun run ./test/mud.ts"
+    "test:mud": "bun run ./test/mud.ts",
+    "test:mesh": "bun run ./test/mesh.ts",
+    "test:chord": "bun run ./test/chord.ts",
+    "test:burial": "bun run ./test/burial.ts",
+    "test:visibility": "bun run ./test/visibility.ts",
+    "test:symmetry": "bun run ./test/symmetry.ts",
+    "test:hidden": "bun run ./test/hidden.ts"
   },
   "dependencies": {
     "@sandblaster/core": "link:@sandblaster/core",

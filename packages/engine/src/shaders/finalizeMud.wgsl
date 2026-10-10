@@ -1,4 +1,4 @@
-  let groups = (grid.res + 3u) / 4u;
+  let groups = (params.res + 3u) / 4u;
   let count = groups * groups * groups;
   var area = 0.0;
   var volume = 0.0;

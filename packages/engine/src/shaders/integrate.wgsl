@@ -1,10 +1,10 @@
   let i = gid.x;
-  if (i >= frame.vertCount) { return; }
+  if (i >= atomicLoad(&counts.vertCount)) { return; }
   var v = verts[i];
   if (v.invMass <= 0.0) { return; }
-  let dt = frame.dt;
-  let vel = (v.pos - v.prevPos) * frame.damping;
+  let dt = params.dt;
+  let vel = (v.pos - v.prevPos) * params.damping;
   v.prevPos = v.pos;
-  v.pos = v.pos + vel + frame.gravity * (dt * dt);
+  v.pos = v.pos + vel + params.gravity * (dt * dt);
   v.iterPos = v.pos;
   verts[i] = v;

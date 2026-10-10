@@ -4,11 +4,45 @@ Folia owijająca model 3D: XPBD na WebGPU, od zera. Poprzedni projekt (`~/Projec
 
 ## Zasady
 
-1. **CPU nie zna siatki.** CPU alokuje bufory, wpisuje parametry (`Frame`, `Grid`, harmonogram ω) i odpala dispatche. Topologia, pozycje, krawędzie i sąsiedztwo żyją wyłącznie na GPU. Readback służy tylko do pomiaru (`Stats`, `MudStats`).
-2. **Najpierw fizyka, potem zmiany siatki.** Remesh wraca dopiero, gdy fizyka na stałej topologii jest czysta i zmierzona.
+1. **CPU nie zna siatki.** CPU alokuje bufory, wpisuje parametry (`Params`, harmonogramy `iteration` i `sweep`) i odpala dispatche. Topologia, pozycje, krawędzie i sąsiedztwo żyją wyłącznie na GPU. Readback służy tylko do pomiaru (`Stats`, `MudStats`).
+2. **Najpierw siatka, potem fizyka.** Siatka startowa z Surface Nets dostaje adaptacyjny remesh, zanim wejdzie XPBD. Kryterium to odchyłka cięciw od poziomu skin, a nie odkształcenie folii.
 3. **Niezmienniki zamiast reguł.** Siatka jest rozmaitością i nie ma samoprzecięć. Każda przyszła operacja na siatce jest sprawdzana lokalnie przed commitem. Stary remesher zarósł regułami i to była ta zła ściana.
 4. **Pomiar przed architekturą.** Każda nowa wielkość dostaje test na kształcie z wynikiem analitycznym, zanim cokolwiek na niej zbudujemy.
 5. **Schema bez komentarzy.** `packages/schema/src/schema.ts` to czysty layout danych.
+
+## Schema, uniformy, odczyt
+
+Stary `schema.ts` urósł do 2121 linii: parametry z 56 dostrojonymi defaultami, 79 liczników statystyk, diagnostyka w wierzchołku folii, stan remeshera w bitach `flags`, okno histogramu renderera w parametrach solvera. Każde z tych pól wyglądało osobno na tanie.
+
+### Schema
+
+1. **Typ = bufor.** Każdy typ w scope'ie jest strukturą jakiegoś `engine.buffer` albo jej polem. Bez widoków, typów pomocniczych i typów dla CPU.
+2. **Pole istnieje, bo czyta je shader.** Nie ma pól na zapas. Pole, którego nikt nie czyta, wylatuje.
+3. **Gorące structy to budżet stride'u.** `Vertex` i `Edge` przechodzą przez każdą iterację. Diagnostyka per element do nich nie trafia. Jeśli jest potrzebna, dostaje osobny bufor, który da się usunąć w całości.
+4. **Bez upychania stanu w bity.** Nowy stan to nowe pole albo nowy bufor.
+5. **Bez defaultów.** Wartości wpisuje CPU w jednym miejscu, przy zapisie bufora.
+6. **Bez `@location`, dopóki nie ma programu renderu.** Potem tylko użyte i w osobnym pliku.
+7. **Kolejność pól świadoma.** `vec3f` bierze skalar do pary w 16-bajtowym slocie. Dziur nie nazywamy. Rozmiary w bajtach bierze się z planu, nie z ręcznych stałych.
+8. **Dane wejściowe z modelu idą jako `packed`.** `TargetVertex { x, y, z }` i `TargetTri { a, b, c }` mają po 12 B, tak jak tablice modelu, więc CPU wpisuje je bez przepakowania. Shader czyta je przez wygenerowane `unpack_target_*`. Pole `vec3f` zachowuje align 16 nawet w buforze packed, dlatego składowe są osobno.
+
+### Bindingi
+
+1. **Najwyżej 10 buforów na program.** Z tego najwyżej 8 storage (`maxStorageBuffersPerShaderStage` w domyślnych limitach WebGPU). Liczba buforów jest twarda, rozmiar może być duży. Device prosi adapter o `maxStorageBufferBindingSize` i `maxBufferSize`.
+2. **Grupy rozdziela sandblaster, ale trzeba wiedzieć, co wyszło.** Po zmianie programu sprawdzamy w manifeście artefaktu bindingi i grupy (`programs[].manifest.bindings`).
+
+### Uniformy
+
+1. **Uniform to wejście CPU → GPU.** GPU go nie pisze i nikt go nie czyta z powrotem.
+2. **Jeden główny bufor uniformów.** Wszystkie parametry siedzą w jednym structcie i każdy program wiąże ten sam bufor. Kosztuje to jeden binding na program. Gałka, której nie zmienia żaden test ani GUI, jest stałą w `layout.ts`.
+3. **Harmonogramy przez dynamic offset.** Rekord na iterację albo oś, stride 256 (`iteration`, `sweep`), zapisany raz przed pętlą. To drugi i ostatni uniform programu.
+4. **Liczności z GPU nie idą przez uniform.** Jeśli GPU buduje siatkę, to on zna `vertCount` i `edgeCount`. Wtedy siedzą w buforze storage, a dispatch idzie przez indirect. CPU nie zna siatki, więc nie zna też jej rozmiaru.
+
+### Odczyt z GPU
+
+1. **Odczyt jest małym rekordem pomiarowym.** `Stats`, `MudStats`. Geometrii nie czytamy nigdy. Renderer czyta bufory silnika bezpośrednio.
+2. **GUI czyta ping-pongiem.** Kopia do stagingu jest kodowana w tym samym encoderze co krok, więc migawka to dokładnie stan po kroku, z numerem klatki. Stagingi rotują w pierścieniu (≥ 2). GUI pokazuje ostatnią zmapowaną migawkę i nigdy nie czeka na `mapAsync`. Migawki nie przepadają po cichu, jak przy `dropIfBusy`.
+3. **Czekanie na GPU jest tylko w testach.** Pętla zbieżności z odczytem w każdej rundzie (`floodChanges`) jest narzędziem pomiaru. W runtime zbieżność rozstrzyga GPU albo stała liczba rund.
+4. **Licznik wchodzi razem z testem, który go czyta.** Statystyki to pomiar, nie telemetria.
 
 ## Struktura
 
@@ -23,10 +57,22 @@ Układ jak w `~/Projects/krystal/packages/webgpu`.
 | `packages/engine/src/definition.ts` | droga build-time: `engine.buffer` / `engine.compute` ze scope'em |
 | `packages/engine/scripts/build-artifact.ts` | `link()` + `serialize()` → `src/shrinkwrap.artifact.generated.ts` (w `.gitignore`) |
 | `packages/engine/src/artifact.ts` | droga runtime: `Sandblaster.fromArtifact`, bez arktype |
+| `packages/engine/test/common.ts` | kształty testowe, Steiner, device, budowa błotka |
 | `packages/engine/test/mud.ts` | walidacja pomiaru powierzchni na sferze i sześcianie |
+| `packages/engine/test/mesh.ts` | topologia i pole siatki startowej na sferze, sześcianie i dwóch sferach |
+| `packages/engine/test/chord.ts` | odchyłka cięciw folii od poziomu skin |
+| `packages/engine/test/burial.ts` | zakopanie celu pod folią, mierzone od strony celu |
+| `packages/engine/test/visibility.ts` | widoczność celu z zewnątrz: sfera, sześcian, rura |
+| `packages/engine/test/symmetry.ts` | pionowa płaszczyzna symetrii celu |
+| `packages/engine/test/hidden.ts` | wypełnianie zakrytego: rura z otworem |
+| `packages/engine/test/pull.ts` | dociąganie folii do celu i relaksacja styczna: odległość, przebicia, zakładki, igły, lista sąsiadów |
+| `packages/engine/test/check.ts` | samoprzecięcia, trójkąty odwrócone i igły folii |
+| `packages/engine/test/gap.ts` | odległość od celu do folii, mierzona od strony celu |
+| `packages/engine/test/carve.ts` | błotko rzeźbione z rzutów zamiast floodu |
+| `packages/engine/test/adaptive.ts` | adaptacyjne Surface Nets: topologia i liczba wierzchołków przy narzuconej widoczności |
 | `packages/gui` | nowe GUI (Vue), zakres w [docs/gui.md](docs/gui.md) |
 
-Nowy shader wymaga trzech zmian: plik `.wgsl`, nazwa w `SHADER_NAMES` i wpis w `programs` w `definition.ts`.
+Nowy shader wymaga trzech zmian: plik `.wgsl`, nazwa w `SHADER_NAMES` i wpis w `programs` w `definition.ts`. Bufor z rozmiarem innym niż jeden rekord (harmonogramy dynamic offset) dostaje go też w `artifact.ts`, bo runtime nie czyta go z definicji.
 
 ```sh
 bun install
@@ -57,31 +103,190 @@ Ryzyka do zmierzenia:
 
 Model trzeba otaplać w błotku i zapchać mu dziurki. To, co powstanie, traktujemy jak siatkę gęstości.
 
+Skin nie jest jedną liczbą: każda komórka ma własne s(c) w buforze `skin` i wszystkie progi (flood, naprawa, wierzchołki, gęstość, `skinOffset`) czytają s(c). `clearGrid` wpisuje s_max = max(`params.skin`, 0.6 h). GUI podaje skin 1e-9, więc folia startuje na podłodze, ciasno wszędzie; skinu nie ma w HUD. Podłoga 0.6 h pilnuje szczelności: z dwóch sąsiednich komórek po dwóch stronach powierzchni odległości sumują się do co najwyżej h, więc przy s ≥ h/2 jedna z nich jest błotkiem i powietrze nie przecieka przez cienką ściankę. Bez podłogi (skin 0.005 przy res 64, s/h ≈ 0.14) rewolwer rozpadał się na kawałki.
+
 1. `clearGrid`: `dist = ∞`, `air = 0`
 2. `splatDistance`: jeden wątek na trójkąt celu; dokładna odległość do środków komórek w AABB + (skin + rampa), `atomicMin` na bitach f32. Pole istnieje tylko w pasie przy powierzchni.
 3. `seedAir` i `floodAxis`: powietrze startuje z brzegu siatki przez komórki z `d > skin`. Jeden wątek obsługuje linię tam i z powrotem, osie X/Y/Z na zmianę, a rundy idą do `floodChanges == 0`. To, czego powietrze nie dosięgnie, jest błotkiem: wnętrze, kieszenie i szczeliny węższe niż 2·skin.
-4. `measureMud`: ρ = rampa z dystansu (szerokość `ramp` = 2h) tylko na granicy błotka i powietrza, poza nią 0 albo 1. Powierzchnia to Σ|∇ρ|·h², objętość to Σρ·h³. `finalizeMud` redukuje wynik do `MudStats`.
+4. `repairMud`: jeden wątek na kostkę 2×2×2 próbek. Konfiguracje krytyczne to szachownica na ścianie kostki albo para przeciwległych narożników różna od pozostałych sześciu. Ich próbki powietrza stają się ścianą floodu przez podniesienie lokalnego skinu do odległości (s = d), więc `dist` zostaje czystą odległością od celu. Naprawa czyta tylko `air` i pisze tylko `skin`, więc nie zależy od kolejności wątków. Potem seed i flood od nowa, bo nowa ściana mogła odciąć kieszeń powietrza. Powtarzamy, aż naprawa nic nie zmieni. Bez konfiguracji krytycznych każda komórka dualna ma jeden płat powierzchni, więc Surface Nets daje rozmaitość. Naprawa tylko dopycha błotko: zapycha kanały powietrza węższe niż ok. 2 komórki, ale nigdy nie wpuszcza powietrza bliżej celu niż skin.
+5. `measureMud`: ρ = rampa z dystansu (szerokość `ramp` = 2h) tylko na granicy błotka i powietrza, poza nią 0 albo 1. Powierzchnia to Σ|∇ρ|·h², objętość to Σρ·h³. `finalizeMud` redukuje wynik do `MudStats`.
 
 Wartość referencyjna to Steiner dla wielościanu: `A(s) = A + s·Σ l·θ + 4πs²`, dla sześcianu `6a² + 6πa·s + 4πs²`. `A(skin)` posłuży później jako niezmiennik modelu wzrostu: Σ A0 folii → A(skin).
 
+Test szczelin: dwie sfery r = 0.3 po przekątnej kratki. Przy przerwie g = skin błotko jest sumą kul o promieniu r + skin (pole ±0.4 %, objętość ≤ 0.27 %), przy g = 2·skin + 0.08 to dwie osobne kule.
+
 Ograniczenie: `splatDistance` przechodzi po całym AABB trójkąta, więc duże trójkąty kosztują dużo. Trójkąty z Trellisa są małe. W teście ściany sześcianu są podzielone.
 
-## Stan na 2026-10-07
+## Błotko z rzutów
+
+Drugi sposób budowy powietrza zamiast floodu: powietrze to tylko to, co któryś z rzutów `VIS_VIEWS` (przód, tył, boki, cztery izometryczne) widzi po linii prostej przez komórki z d > s. Zakamarki, do których żaden rzut nie zagląda w linii prostej, stają się błotkiem bez progu widoczności. Flood wpuszcza powietrze z brzegu dowolną drogą przez każdą szczelinę szerszą niż 2·skin.
+
+`carveView` (dynamic offset `carvePass`, jeden przebieg na rzut): linię prowadzi komórka, której poprzednik w kierunku promienia leży poza kratką, i oznacza powietrze, aż trafi komórkę z d ≤ s. Krok po przekątnej (ujęcia izometryczne) wymaga wolnej schodkowej ścieżki przez sąsiadów po ścianach i też ją oznacza, więc powietrze jest spójne po ścianach, a promień nie przemyka przez cienką ściankę po narożniku. Przed rzutami `seedAir`, po nich naprawa konfiguracji krytycznych i znów `seedAir` z rzutami, jak przy floodzie. Wyrzeźbiona komórka jest połączona z brzegiem wolną linią, więc flood też by ją osiągnął: objętość folii nigdy nie spada.
+
+Test (`test/carve.ts`, res 64–128, skin 0.02, 3 próby): sfera, sześcian, rura z otworem wzdłuż Z i wzdłuż (1, 1, 1), dwie sfery ze szczeliną wzdłuż X i po przekątnej dają to samo co flood (szczelinę po przekątnej widać z ujęcia (−1, 1, −1): 70.5° od osi, linie mijają środki o 0.339 > r + s). Długa rura (otwór r 0.15, długość 2) pod 45° do osi rzutów: rzut wchodzi w otwór najwyżej na 0.26–0.37 długości, więc środek się zapycha: χ = 2 zamiast 0, objętość +0.079–0.084 przy dolnej granicy π(r − s)²·1.26 = 0.067. Przy krótszej rurze skośne rzuty z obu końców sięgają środka i mogą zostawić mostki błotka w poprzek otworu (χ = −4 przy długości 0.8).
+
+Na modelach przy res 128 różnica jest mała: policjant 15 696 → 15 668 wierzchołków, objętość +0.06 %; rewolwer zostaje z otwartą lufą (χ = 0), bo leży w osi rzutów. Rzeźbienie trwa 72–75 ms wobec 190–196 ms floodu (cała budowa folii).
+
+GUI: `mud: flood / views` w panelu „foil build”.
+
+## Zakopanie celu pod folią
+
+Wierzchołki folii leżą na d = s z konstrukcji, więc od strony folii wszystko wygląda dobrze. Zakopanie mierzy się od strony celu: dno rowka, wnętrze lufy czy element pod zapchaną szczeliną leżą głęboko pod folią.
+
+1. `seedNearAir`, `jumpFlood`: jump flooding po indeksie najbliższej komórki powietrza, kroki 64…1 i dodatkowy 1 (`JUMP_STEPS`), ping-pong `nearA` ↔ `nearB` z wynikiem w `nearA`. Remis rozstrzyga mniejszy indeks, więc wynik jest deterministyczny. Liczony tylko w pasie splatu; cel dalej niż pas od powietrza jest `unreached`.
+2. `measureBurial`: dla komórek przecinających cel (d ≤ 0.87 h) rzut na powierzchnię p = c − d·∇d (pole bez znaku, gradient wskazuje od powierzchni po obu stronach), zakopanie = |p − najbliższe powietrze| − s. `WrapStats`: maksimum, liczba komórek celu, liczba nieosiągniętych.
+
+Test (`test/burial.ts`): sfera, sześcian i rozdzielone sfery mają prawdziwe zakopanie 0, pomiar daje 0.5–1.24 h (kwantyzacja kratki). Dwie sklejone sfery: punkt celu na osi leży pod rowkiem, a najbliższa folia to okrąg przecięcia kul offsetu, więc zakopanie = √(r_c² + g²/4) − s. Bez naprawy błotka pomiar jest o 0.7–1.2 h nad analityką. Naprawa zapycha rowek i dokłada 0.25–2.3 h. Pomiar kosztuje ok. 2–4 ms przy res 128, prawie cały w 8 przejściach `jumpFlood`.
+
+Pomiar przy celu ma sens tylko od strony celu. Pierwsza wersja liczyła od środka komórki i dawała sferze 2–2.4 h zakopania: komórki pod powierzchnią celu dokładały własną głębokość dwa razy.
+
+## Płaszczyzna symetrii
+
+Pionowa płaszczyzna (zawiera +Y), normalna (cos θ, 0, sin θ), n·x = offset. `symmetryScore`: jedna grupa robocza na kandydata (32 kąty × 32 przesunięcia), 8192 próbek z trójkątów celu odbitych względem płaszczyzny, średnia ważona polem trójliniowa odległość odbić od celu. `symmetryBest`: argmin (remis: mniejszy indeks) do `SymResult`. Trzy poziomy, każde okno to 4 kroki poprzedniego wokół najlepszego (`SYM_LEVELS`, dynamic offset `symPass`), więc kąt schodzi do ~0.1°. Bez CPU w pętli.
+
+Test (`test/symmetry.ts`): bałwan z nosem obrócony o 0°, 37°, 101° i przesunięty: płaszczyzna do 0.22° i 0.012 h, dopasowanie 0.33 h (podłoga: zawyżenie trójliniowej odległości przy powierzchni). Trzy kule bez symetrii: 0.9–1.1 h. Postacie z Trellisa (agent_f GLB i PLY, trooper, stforek) wychodzą symetryczne względem x = 0 z offsetem 0.000 (0.25–0.8 h); rewolwer leży na boku, więc pionowej symetrii nie ma (1.88 h).
+
+PLY z Trellisa są Z-up, a GLB Y-up (glTF): loader PLY obraca (x, y, z) → (x, z, −y), sprawdzone odległością chmur punktów par GLB/PLY tego samego modelu (0.027 wobec 0.08–0.23 dla odwrotnego znaku).
+
+## Widoczność celu
+
+Widoczność mówi, które miejsca celu folia ma omijać: wnętrze lufy czy zakamarki silnika są widoczne z wąskiego stożka kierunków. Zależy tylko od celu, więc GUI liczy ją raz po wczytaniu modelu w najwyższej rozdzielczości kratki (`analyzeTarget`, 256³, ok. 1.2 s na kapeluszu, mediana z 3), razem z płaszczyzną symetrii; folia w dowolnym res czyta gotowy wynik. `dist` po naprawie zostaje czystą odległością od celu. `bakeVisibility` przepisuje ją na trójkąty celu: `targetVisibility` (f32 po id trójkąta, bo `TargetVertex` i `TargetTri` są pakowane) dostaje maksimum z komórek 3×3×3 wokół środka trójkąta, czyli stronę zewnętrzną. GUI koloruje nią cel paletą `heat` (zakryte niebiesko, widoczne czerwono), a poniżej progu `Params.visibilityThreshold` przygasza. `histogramVisibility` liczy histogram widoczności ważony polem trójkątów celu (`VIS_HIST_BINS` = 32 koszyki na [0, 1], pole w u32 jako pole · 2^24); GUI rysuje go jako suwak progu.
+
+`measureVisibility`: dla komórek przy celu (0.5 h < d ≤ 1.5 h) normalna n z gradientu pola, punkt celu p = c − d·n. Kamery w nieskończoności z ośmiu rzutów (`VIS_VIEWS`, `includes/visibility.wgsl`): przód +Z, tył −Z, oba boki ±X i cztery ujęcia izometryczne z góry po przekątnych (elewacja 35.3°). Każdy rzut ma stożek tolerancji `Params.viewCone` (30°) z 48 promieniami Fibonacciego, które idą sphere tracingiem ze środka komórki. Promień liczy się z wagą cos kąta do normalnej, gdy jest po jej stronie i wyszedł z kratki; normalizacja to suma cosinusów do osi rzutu. v = najlepszy rzut, w buforze `visibility` (−1 poza komórkami przy celu): powierzchnia zwrócona prosto do któregoś rzutu i niczym niezasłonięta ma 1, widziana ślizgowo mniej, a spód, którego nie widzi żaden rzut, 0. Góra płaska widziana tylko z ujęć izometrycznych ma ok. 0.58. Pole jest bez znaku, więc komórka mierzy widoczność swojej strony powierzchni: wnętrze zamkniętego celu ma v = 0.
+
+Reguły, każda z diagnozą na sześcianie albo sferze:
+- Krok z dolnego ograniczenia d(c) − |x − c| (1 odczyt, promień nie przeskoczy powierzchni), ale o trafieniu decyduje odległość trójliniowa < 0.75 h. Samo ograniczenie jest luźne o ~0.9 h i zasłaniało ściany sześcianu z zewnątrz (v ≈ 0.2 zamiast 0.5).
+- Przy powierzchni krok 0.25 h: przy 0.5 h promień przechodził przez skośną ściankę sfery od środka.
+- Własna powierzchnia nie zasłania: |wysokość nad płaszczyzną styczną| ≤ 2 h i gradient trójliniowy w punkcie próbki zgodny z n (dot > 0.9). Po przejściu przez ściankę gradient się odwraca, więc wklęsłość, przeciwległa ścianka i sąsiednia ściana zasłaniają. Gradient z najbliższej komórki bywał już po drugiej stronie skośnej powierzchni, a zerowy gradient komórki leżącej na samej ścianie przepuszczał promienie przez krawędź sześcianu od środka.
+- Start ze środka komórki, a nie z punktu celu, i komórki od 0.5 h: przy samej powierzchni trójliniowa odległość bez znaku nie ma minimum na powierzchni i znak gradientu jest niepewny.
+
+Test (`test/visibility.ts`): CPU liczy oczekiwane v na trójkątach celu tym samym zestawem promieni (na powierzchniach wypukłych z samej normalnej, na ściance otworu rury z promieniami, które wychodzą przez wylot) i porównuje histogram ważony polem odległością dystrybuant W1. Sfera r = 0.5: W1 = 0.003 (res 64) i 0.001 (res 128). Sześcian: 0.0015 i 0, v ≥ 0.9 na 4 z 6 ścian. Otwór rury 0.5/0.25 o długości 0.8: 0.006 i 0.004. Koszt przy res 128 to 175–560 ms, głównie gradient trójliniowy w próbkach przy powierzchni; raz na model wystarczy.
+
+Histogram w teście: suma koszyków to 99.99–100 % pola celu; w rurze pole poniżej v = 0.3 to 94.6 % (res 64) i 97.0 % (res 128) pola ścianki otworu, reszta to pas przy wylotach, gdzie `bakeVisibility` sięga po komórki denka.
+
+Próg wypełniania zakrytego czyta tę samą skalę. Wnętrze i spód otwartej od dołu skrzyni `planes/7_st_planes10` mają v 0.03–0.2 (rzuty z boków zaglądają tam skosem), a próg 0.1 wypełnia je kawałkami z tunelami (χ = −40 przy res 128), więc GUI startuje z progiem 0, czyli bez wypełniania.
+
+## Wypełnianie zakrytego
+
+Folia nie musi owijać tego, czego nie widać: przestrzeń przy zakrytych miejscach celu staje się błotkiem.
+
+1. `splatNearest`: drugi przebieg splatu zapisuje w `nearTri` id trójkąta, którego odległość równa się minimum w `dist` (ten sam kod, porównanie bitów f32; remis: mniejsze id).
+2. `seedNearTarget`, `jumpFloodAll`: jump flooding na całej kratce roznosi najbliższą komórkę celu (ping-pong `nearA`/`nearB`, wspólny include `jump` z `jumpFlood`), także do środka lufy, daleko poza pasem.
+3. `markHidden`: komórka jest kandydatem, gdy jej najbliższy trójkąt ma `targetVisibility` < `Params.visibilityThreshold` (brak pomiaru liczy się jak widoczne). O wypełnieniu decyduje otoczenie samego punktu: ułamek 128 kierunków z całej sfery, w których promień wychodzi z kratki, ma być < 0.5. Pojedyncza płaska przeszkoda zasłania najwyżej połowę sfery, więc mniej znaczy wnękę. Wypełniona komórka dostaje s = d (poza pasem s = ∞), czyli jest ścianą floodu; `buildVertices` przy nieskończonych odległościach stawia przecięcie w połowie krawędzi.
+
+Dlaczego dwa kryteria: sam najbliższy zakryty trójkąt rozlewa się poza obiekt (nad wylotem najbliższa jest wciąż krawędź otworu, więc „komin” nad nim byłby błotkiem). Bramka otoczenia z górnej półsfery też była zła: punkt pod nawisem ma zasłonięte prawie całe niebo i pod rewolwerem powstawały osobne grudy (χ = 4). Na całej sferze punkt pod nawisem widzi dolną półsferę.
+
+Test (`test/hidden.ts`): rura 0.5/0.25 o długości 0.8, res 64 i 96. Bez wypełniania χ = 0 (folia w otworze), z progiem 0.95 χ = 2, a objętość folii różni się od pełnego walca o −1.18 % i −0.51 %. Korek leży na środkach wypełnionych komórek, więc do ~h wewnątrz wylotu, a nie skin nad nim: dopuszczalne 2πr²(skin + h). `markHidden` kosztuje 7–33 ms.
+
+W GUI: rura zamyka się przy progu 0.9 (przy 0.5 część trójkątów otworu przy wylotach jest powyżej progu i korek jest dziurawy, χ = −2). Rewolwer przy 0.9 ma zamkniętą lufę i otwarty kabłąk, ale χ spada z 0 do −6: częściowe wypełnienie szczelin przy bębnie robi mostki z tunelami pod spodem.
+
+## Siatka startowa: Surface Nets
+
+Siatka folii powstaje z błotka na GPU. CPU dispatchuje po kratce, której rozmiar zna, a liczby elementów siedzą w `counts`.
+
+1. `clearMesh`: zeruje `counts` i `MeshStats`.
+2. `seedAdapt`, `collapseBlocks`: drzewo liści (sekcja niżej). Bez scalania każda komórka dualna jest liściem.
+3. `buildVertices`: jeden wątek na komórkę dualną (8 próbek), wierzchołek w komórce o najmniejszym rogu liścia. Topologię daje `air` po naprawie: błotko to `!air`, więc siatka jest zamknięta z konstrukcji i jest rozmaitością. Wierzchołek komórki to średnia punktów d = skin na krawędziach powietrze–błotko (powietrze ma tam d > skin, a błotko d ≤ skin, bo inaczej zalałby je flood), a wierzchołek liścia to średnia wierzchołków jego komórek. `cellVert` mapuje komórkę na wierzchołek.
+4. `buildTriangles`: jeden wątek na próbkę, trzy krawędzie kratki. Przecięta krawędź bierze wierzchołki liści czterech komórek wokół niej. Cztery różne dają quad cięty krótszą przekątną (w remisie szachownicą), trzy dają trójkąt na styku z grubszym liściem, mniej nic. Normalna wskazuje na zewnątrz błotka. Krawędź siatki idzie do `edges` z trójkąta, w którym ma początek mniejszy niż koniec: na zamkniętej rozmaitości każda leży w dwóch trójkątach w przeciwnych kierunkach, więc idzie raz, bez sortowania.
+5. `countNonManifold`: wspólna ściana dwóch komórek dualnych z 4 przeciętymi krawędziami to krawędź nierozmaitościowa drobnej siatki (`nonManifoldEdges`); naprawa błotka je usuwa.
+6. `prepareDispatch`, `measureMesh`, `finalizeMesh`: pole i objętość (dywergencja) siatki przez dispatch indirect z `triCount`. `prepareDispatch` pisze też `triDraw` dla `drawIndirect` renderera.
+
+Limity bierze `arrayLength`. Przepełnienie cofa licznik i ustawia `MeshStats.overflow`.
+
+## Adaptacyjne Surface Nets
+
+Kratka ma pełną rozdzielczość (GUI: 256), bo błotko i wszystkie pomiary potrzebują drobnych komórek, a gęstość siatki ustala dopiero scalanie: tam, gdzie powierzchnia jest płaska albo cel mało widoczny, komórki dualne scalają się w kostki 2^l (l = 1…`ADAPT_LEVELS` = 4, czyli do 16³), jak w dual contouringu na drzewie ósemkowym. Drobnej siatki nie budujemy w całości: wierzchołek powstaje od razu jeden na liść.
+
+1. `seedAdapt`: zeruje `cellLevel` i wpisuje widoczność komórki do `blockVis`: maksimum `targetVisibility` najbliższych trójkątów (`nearTri`, liczony w każdym `buildFoil`) jej narożników, −1 bez pomiaru.
+2. `collapseBlocks` dla l = 1…4 (dynamic offset `adaptPass`): jeden wątek na kostkę. Kostka się scala (bit l w `cellLevel` jej komórki o najmniejszym rogu), gdy:
+   - jej 8 dzieci (kostek poziomu l − 1) jest scalonych,
+   - topologia się nie zmieni (Ju i in. 2002, *Dual Contouring of Hermite Data*): narożniki grubej komórki nie tworzą konfiguracji krytycznej (ta sama funkcja `criticalCorners` co w `repairMud`), a znak w środku każdej krawędzi, ściany i samej kostki jest równy znakowi któregoś z jej narożników. Indukcyjnie każda krawędź liścia ma najwyżej jedno przecięcie,
+   - i cel jest mało widoczny (v ≥ `ADAPT_FULL_VISIBILITY` = 0.5 nie pozwala, niżej poziom rośnie liniowo do 4 przy v = 0, brak pomiaru pozwala na wszystko) albo powierzchnia jest płaska: wierzchołki Surface Nets komórek kostki powiększonej o komórkę z każdej strony odchylają się od płaszczyzny przez ich środek najwyżej o `Params.adaptTolerance` · h (domyślnie 0.5 h, `blockDeviation`). Normalna płaszczyzny to suma kierunków od błotka do powietrza w komórkach, a znoszące się normalne (dwa płaty) blokują scalanie.
+3. Liść komórki to najgrubsza scalona kostka, która ją zawiera (`leafLevel`, ≤ 4 odczyty). Wierzchołek liścia to średnia wierzchołków jego komórek, przesunięta czterema krokami Newtona po `skinOffset` na d = s, nie dalej niż do brzegu liścia (sama średnia na wypukłości leżała pod skinem). Ściany biorą się z przeciętych drobnych krawędzi jak wyżej, więc na styku poziomów nie ma pęknięć.
+
+GUI: `mesh: uniform / adaptive` (domyślnie adaptive) i `tol` w panelu „foil build”; kryterium widoczności wymaga analizy celu.
+
+Test (`test/adaptive.ts`, res 64–128, skin 0.02, 3 próby, topologia identyczna w każdej):
+- Sama widoczność (tolerancja 0), narzucona z CPU. Widoczne wszędzie: siatka identyczna z jednolitą. Sfera z zakrytą dolną połową: V = 0.52–0.54 jednolitej (analitycznie (1 + 4⁻⁴)/2 = 0.502 plus pas przy równiku). Zakryte wszędzie: χ jak w siatce jednolitej (sfera 2, sześcian 2, sklejone sfery 2, rozdzielone 4, rura z otworem 0), 2E = 3F, zero krawędzi nierozmaitościowych i otwartych quadów; V = 1–3.6 % jednolitej.
+- Sama płaskość (widoczność 1, tolerancja 0.5 h): V = 2–2.4 % jednolitej na sferze, 4–5 % na sześcianie, 3–6 % na sklejonych sferach, 3–7 % na rurze, χ bez zmian, pole −0.2…−1.3 %. Odległość od celu do folii (`measureGap`) rośnie najwyżej o tolerancję: zmierzone ≤ 0.23 h więcej, na sferze przy res 128 nawet mniej (2.30 h wobec 2.35 h).
+
+Policjant przy res 256: 65 336 → 23 603 wierzchołków (płaskość z marginesem komórki, zob. Kontrola siatki folii; bez marginesu było 8 662, ale z zakładkami), budowa folii 1.6 s.
+
+## Dociąganie folii do celu
+
+Skin z podłogą 0.6 h pilnuje szczelności błotka, ale folia nie musi na nim zostać. Po zbudowaniu siatki:
+
+1. `pullFoil`: wierzchołek idzie na `Params.pullOffset` · h (domyślnie 0.25 h) od najbliższego punktu celu, dokładnie: trójkąty celu najbliższe środkom ośmiu komórek wokół wierzchołka (`nearTri`). Zostaje wierzchołek przy ścianie z naprawy albo z wypełniania zakrytego (skin podniesiony ponad podłogę, `onWall`) i taki, którego kierunek od celu nie wskazuje na zewnątrz (punkt o h dalej nie jest w komórce powietrza, `outwardFrom`): w cienkich elementach i przy wewnętrznej skórze modelu najbliższy punkt bywa z boku albo po drugiej stronie. Kierunek i zapas do skinu błotka trafiają do `pullDir`.
+2. `RELAX_ROUNDS` rund relaksacji stycznej (`relaxFoil`, `commitRelax`, Jacobi przez `iterPos`): wierzchołek idzie o połowę drogi do środka sąsiadów, ale tylko w płaszczyźnie stycznej (normalna od najbliższego punktu celu), i wraca na swoją odległość od celu; zostaje, gdy po przesunięciu najbliższy punkt celu jest po drugiej stronie. Sąsiadów daje lista CSR wierzchołek → krawędzie (`adjacency`, `vertEdges`), budowana na GPU po każdej siatce: zliczenie stopni, suma prefiksowa w jednej grupie (`scanAdjacency`), wypełnienie atomikami i sortowanie listy każdego wierzchołka (wynik niezależny od kolejności atomików); `checkAdjacency` sprawdza, że każda krawędź jest na liście obu końców. Tej samej listy użyje fizyka.
+3. `PULL_ROUNDS` rund więzu cięciw: `pushChords` sprawdza próbki trójkąta co 1/3 ze znakiem względem jego normalnej i brak do offsetu rozkłada na wierzchołki wagami barycentrycznymi (atomowe maksimum w `pullPush`), `pushVerts` przesuwa wierzchołki o ten brak wzdłuż kierunku z dociągania, najwyżej do skinu błotka. Długie cięciwy grubych liści same ustawiają się tyle dalej, ile wynosi ich ugięcie.
+4. `restEdges`: długości spoczynkowe krawędzi z nowych pozycji.
+
+Test (`test/pull.ts`, res 64 i 128, jednolita i adaptacyjna; twarde warunki dla ścieżki z relaksacją): z relaksacją wszystkie kształty (sfera, sześcian, sklejone sfery, rura) bez przebić, zakładek i igieł, lista sąsiadów bez błędów, najgorsza jakość trójkąta 0.13–0.68 (bez relaksacji 0.05–0.45), odległość od celu do folii średnio 0.33–0.50 h. Bez relaksacji: sfera, sześcian i rura bez przebić i bez zakładek, odległość od celu do folii średnio 0.23–0.39 h, maksimum 0.44–0.76 h (bez dociągania 1.1–2.4 h). Sklejone sfery: przy res 64 czysto w siatce jednolitej, w rowku zapchanym naprawą zostaje 3–18 przebić i zakładek, rząd tego, co siatka adaptacyjna miała już bez dociągania. Przy res 128 siatka jednolita sześcianu i rury przepełnia kubełki kontroli (wierzchołki z dwóch ścian zbiegają się wokół krawędzi), a na ostrych krawędziach rosną igły (rura adaptacyjna 220). Pierwsza wersja bez kierunku i bez granicy rozbiegała się na policjancie (2 023 przebicia).
+
+Policjant przy res 256: odległość od celu do folii średnio 0.80–0.84 h zamiast 1.06–1.11 h (średnia obejmuje wewnętrzną skórę modelu), siatka jednolita bez przebić i 22 zakładki, adaptacyjna 10 przebić i 45 zakładek.
+
+Policjant przy res 256 z relaksacją, tolerancja 0.5 h: bez przebić, 9–14 zakładek i ok. 45 igieł (trójkąty zdegenerowane są już w siatce jednolitej), kontrola przebić niepełna (kubełki przepełnione ok. 50 razy); antena: bez przebić, zakładek i igieł, najgorsza jakość 0.30, odległość średnio 0.29 h. Przy tolerancji 4–16 h grube cięciwy uginają się o kilka h, a więz może odsunąć wierzchołek najwyżej do skinu błotka (0.35 h przy offsecie 0.25 h): cięciwy wchodzą w cel (antena 41–73, policjant ok. 160 zakładek). Większy zapas dla grubych liści wypychał płaty na sąsiednie (policjant ok. 500 przebić), więc przy dociąganiu sensowna tolerancja to do ok. 1 h.
+
+GUI: `pull` (off, 0.5, 0.25, 0.1 h, domyślnie 0.25 h) i `relax` (domyślnie włączona) w panelu „foil build”.
+
+## Kontrola siatki folii
+
+Niezmienniki siatki, które mają pilnować każdej operacji na niej (`clearCheck`, `measureQuality`, `binFoil`, `intersectFoil`, `CheckStats`, flagi w `foilCheck`):
+- Igły: jakość q = 4√3·pole / Σ l² (1 równoboczny, 0 zdegenerowany) poniżej 0.1; liczba i najgorsza jakość.
+- Trójkąty odwrócone: normalna przeciwna do gradientu d − s w środku trójkąta, czyli zakładki.
+- Samoprzecięcia: trójkąty w kubełkach 4³ komórek (pojemność 128, nadmiar w `binOverflow`), w kubełku pary bez wspólnego wierzchołka, każdą parę liczy jeden kubełek (ten z rogiem przecięcia ich prostopadłościanów). Liczy się tylko przebicie właściwe (Möller 1997): każdy trójkąt ma wierzchołki po obu stronach płaszczyzny drugiego dalej niż 1e-4 długości krawędzi, a odcinki przecięcia nachodzą na siebie. Bez tego warunku płaskie ściany folii (wierzchołki z szumem f32) i trójkąty stykające się dawały tysiące fałszywych przecięć.
+
+GUI liczy to po każdej budowie folii (panel: samoprzecięcia, odwrócone, igły, najgorsza jakość) i ma tryb wyświetlania folii `check`: przebicia czerwone, igły pomarańczowe, odwrócone fioletowe.
+
+Test (`test/check.ts`): siatki z CPU liczone tym samym testem brute force: icosfera 0, dwie przenikające się icosfery (niesymetrycznie, bo lustrzane mają wspólne punkty) 78 = 78, icosfera z wierzchołkiem przepchniętym za przeciwną ścianę 10 = 10, pas trójkątów o znanej jakości: igły i najgorsza jakość jak na CPU. Folie z Surface Nets (sfera, sześcian, sklejone sfery, rura; res 64, 128; jednolite i adaptacyjne): bez przebić; odwrócone tylko w siatce adaptacyjnej sklejonych sfer (6 i 18, w rowku zapchanym naprawą) — otwarte.
+
+Zakładki siatki adaptacyjnej: liść płaskiej ściany przy ostrej krawędzi łączył się trójkątem z liściem drugiej ściany na skos przez narożnik, przez drobny pasek wzdłuż krawędzi (antena przy 256: 137 odwróconych). Płaskość liczona na kostce powiększonej o komórkę z każdej strony usuwa je (antena i rura: 0), kosztem słabszego scalania: antena 3 262 → 11 179 wierzchołków, policjant przy 256 9 173 → 23 603 (jednolita 65 336). Wyrównanie 2:1 (`balanceLeaves`, `BALANCE_ROUNDS` rund) prawie nic tu nie zmieniało, ale zostaje.
+
+## Odległość od celu do folii
+
+Wierzchołki folii leżą na d = s, więc od strony folii wszystko wygląda dobrze; ile folia naprawdę odstaje, widać od strony celu. W odróżnieniu od `measureBurial` (do najbliższej komórki powietrza na kratce) to odległość do samej siatki folii, więc widzi cięciwy i grube liście siatki adaptacyjnej.
+
+1. `clearGap`, `splatFoil`, `splatFoilNearest`: pole odległości od folii w pasie `reach() + 2h` wokół niej (`foilDist`) i id najbliższego trójkąta folii w komórce (`foilTri`), jak splat celu, przez dispatch indirect po trójkątach folii.
+2. `measureGap`: każdy trójkąt celu bierze najgorszą odległość z próbek co 1/3 (narożniki, boki, środek) do trójkątów folii najbliższych ośmiu komórkom wokół próbki, dokładnie (punkt–trójkąt). Wynik w `targetGap` (f32 po id trójkąta celu), maksimum w `GapStats`, histogram ważony polem co 0.25 h do 8 h w `gapHistogram` (średnia z histogramu, bo pole × odległość małych trójkątów celu w stałym przecinku zaokrągla się do zera). Trójkąt z próbką poza pasem jest nieosiągnięty (−1): cel leży pod folią głębiej niż pas, np. w zapchanym rowku albo w wypełnionej wnęce.
+
+Test (`test/gap.ts`): cel to sfera R = 0.5, folia to icosfera o wierzchołkach na R + s wgrana z CPU. Icosfera jest wypukła, więc odległość punktu wewnątrz od jej brzegu to minimum po płaszczyznach ścian i CPU liczy ją dokładnie. GPU zgadza się do 0.0003 h na maksimum, histogramy identyczne (W1 = 0), res 64–128, poziomy 2 i 3. Na folii z Surface Nets: sfera i sześcian, jednolita folia odstaje najwyżej o s + 0.13 h. Sklejone sfery: rowek zapchany naprawą, cel pod nim 6–8 h od folii, przy res 128 część trójkątów głębiej niż pas.
+
+GUI liczy to po każdej budowie folii: panel pokazuje maksimum, średnią i liczbę trójkątów celu głębiej niż pas, tryb wyświetlania celu `gap` koloruje cel odległością ponad skin (`heat` od 0 do 4 h, głębiej niż pas fioletowo). Policjant przy res 128: maksimum 4.4 h pod połą płaszcza, średnia 0.88 h przy s = 0.6 h.
+
+## Odchyłka cięciw
+
+Wierzchołki folii leżą na d = skin, ale trójkąty są cięciwami. Na wypukłości schodzą pod skin, a nad zapchanym rowkiem wychodzą ponad. Ta odchyłka jest kryterium adaptacji remeshu: tam, gdzie cięciwy trzymają poziom, siatka może być rzadka.
+
+- `skinOffset(x)` (include `field`): d − skin w dowolnym punkcie, trójliniowo z `dist` w środkach komórek. Poza pasem splatu wynik jest nasycony do ±(skin + ramp + h): plus w powietrzu, minus w błotku.
+- `measureChord`: jeden wątek na trójkąt, próbki barycentryczne co 1/6. Dla narożników, boków i wnętrza osobno: maksymalne przebicie (pod skin) i maksymalny odstęp (nad skin). `ChordStats` to bity f32 w `atomicMax`.
+
+Test: folia to icosfera R + skin (+δ) poziomów 1–4 wgrana z CPU, cel to sfera R. GPU zgadza się z tą samą interpolacją na CPU do 0.004 h. Błąd samego pola względem odległości analitycznej to 0.004–0.009 h, a 0.028 h przy próbce 1.2 h od celu na res 64.
+
+Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h przebicia na zaokrąglonych krawędziach, dwie sklejone sfery do 0.41 h odstępu nad rowkiem zapchanym przez naprawę.
+
+## Stan na 2026-10-08
 
 - Build artefaktu i typecheck przechodzą.
-- **Nic nie było jeszcze uruchomione na GPU.** Ani kompilacja WGSL na urządzeniu, ani `test/mud.ts`.
-  - Poza devshellem Dawn (`webgpu` 0.4.0) nie ma `libvulkan.so.1`.
-  - W `nix develop` bun 1.3.13 z flake'a pada segfaultem przy ładowaniu Dawna.
-  - Do sprawdzenia: systemowy bun 1.4.2 z `LD_LIBRARY_PATH` i `VK_ICD_FILENAMES=/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json` z devshella. Alternatywa: Deno, jak w krystalu.
-- Krawędzi i CSR jeszcze nikt nie buduje, więc pętla Jacobiego nie ma danych.
+- `test/mud.ts` przechodzi na GPU: `nix develop -c /run/current-system/sw/bin/bun ./test/mud.ts` w `packages/engine`. Bun 1.3.13 z flake'a pada segfaultem w Dawnie, więc trzeba systemowego 1.4.2. Instancja Dawna musi zostać osiągalna (`navigator.gpu`), inaczej proces kończy się `std::system_error: Invalid argument`.
+- Błąd przy skin/h ≥ 2.3 (sfera r=0.5 i sześcian a=1): objętość ≤ 0.03 %, pole sześcianu ≤ 0.13 %. Pole sfery ma stałe +0.83 % niezależnie od res, do wyjaśnienia.
+- `test/mesh.ts` przechodzi (sfera r=0.5 i sześcian a=1, res 64–128, skin/h 1.1–5.5): χ = 2, F = 2V − 4, zero krawędzi nierozmaitościowych, otwartych quadów i przepełnień, topologia powtarzalna. Pole siatki: sfera −0.02 % przy res 128, sześcian −0.15 %. Objętość ≤ 0.14 %. Budowa siatki przy res 128 zajmuje ok. 0.36 ms.
+- Pole siatki sfery z tego samego pola zgadza się ze Steinerem do −0.02 %, a `measureMud` daje +0.83 %. Błąd siedzi więc w estymatorze Σ|∇ρ|·h², nie w polu. Hipoteza: estymator zależy od orientacji powierzchni względem kratki (sześcian osiowy wychodzi czysto).
+- `test/mesh.ts` obejmuje też dwie sfery: sklejone, rozdzielone i 4 przerwy wokół progu 2·skin, gdzie bez naprawy powstawały szachownice. Wszystkie przypadki dają rozmaitość (0 krawędzi nierozmaitościowych, 2E = 3F) z tą samą topologią w każdej próbie. Kule rozdzielone o ok. 1 komórkę skleja naprawa (χ = 2 zamiast 4). Pole sklejonych sfer jest o ok. 1 % niższe niż suma kul, bo naprawa zapycha rowek między nimi. Objętość ≤ 0.14 %.
+- `stforek/7_stforek_0.glb` przy res 128 i skin 0.03: przed naprawą 4 krawędzie nierozmaitościowe, po naprawie 0 (16 napraw, χ = 2).
+- `test/burial.ts` przechodzi, a `test/mesh.ts` ma przypadki ze skinem poniżej h/2: folia jest szczelna (χ = 2), sfera zgadza się ze Steinerem dla 0.6 h do 0.13 %.
+- `test/chord.ts` przechodzi. Odchyłkę cięciw mierzy `measureChord` (sekcja wyżej).
+- GUI buduje folię po wczytaniu modelu i pokazuje ją półprzezroczyście z polem i objętością (`docs/gui.md`).
+- CSR sąsiedztwa (`adjacency`, `vertEdges`) buduje się po każdej siatce folii (sekcja Dociąganie folii do celu); pętla Jacobiego jeszcze z niego nie korzysta.
 
 ## Następne kroki
 
-1. Uruchomić `test/mud.ts`. Tabela błędu pola i objętości w funkcji res (64/128/192) i skin/h.
-2. Siatka startowa na GPU: Surface Nets z pola błotka (stare `buildCageVertices`, `buildCageTriangles`, okrojone), potem krawędzie z trójkątów (klucz (min, max), sort, deduplikacja), potem CSR sąsiedztwa (walencja, prefix sum, wypełnienie).
-3. Test zbieżności: rezyduum w funkcji iteracji dla Jacobiego, Jacobiego z Chebyshevem (kilka ρ) i Gauss-Seidela ze starego projektu.
-4. Kontakt z celem (okrojony `solveUdfCollision`) i folia×folia.
-5. Model wzrostu: A0 trójkąta sterowane przydziałem A_cov od strony celu (opis niżej).
+1. Punkty obserwacji zamiast rzutów: środki największych pustych kul (oś przyśrodkowa wolnej przestrzeni) rozglądają się wokół, żeby zobaczyć przerwy między palcami; komórki, których żaden punkt nie widzi, stają się ścianą floodu.
+2. Uchwyty z częściowego wypełniania (rewolwer χ −6 przy progu 0.9): mostki nad szczelinami z tunelami pod spodem. Do zmierzenia, czy tunele są cienkie (wtedy domknąć je naprawą albo progiem otoczenia) czy to rzeczywiste przejścia.
+3. Miejsca zakopane mimo s na podłodze wskazują, gdzie potrzebna jest gęstsza kratka (bloki).
+4. Remesh dalej: flipy krawędzi dla spłaszczonych trójkątów i kolaps krawędzi trójkątów zdegenerowanych (jakość 0, są już w jednolitej siatce policjanta), z warunkiem rozmaitości przed zatwierdzeniem; kubełki kontroli przebić bez stałej pojemności (licznik i suma prefiksowa jak w CSR).
+5. Symetria: kanoniczny układ assetu (góra, lewo–prawo, przód–tył) i symetryczne wyniki (uśrednianie z lustrem, remes połowy).
+6. Sprawdzić hipotezę o +0.83 % w `measureMud` na sześcianie obróconym względem kratki.
+7. Po remeshu: test zbieżności Jacobiego z Chebyshevem na gotowym CSR, kontakt z celem, model wzrostu.
 
 ## Pomysł na później: wzrost zamiast remeshu
 

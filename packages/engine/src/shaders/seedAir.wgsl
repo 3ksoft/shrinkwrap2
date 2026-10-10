@@ -1,7 +1,5 @@
-  if (any(gid >= vec3<u32>(grid.res))) { return; }
-  let last = grid.res - 1u;
+  if (any(gid >= vec3<u32>(params.res))) { return; }
+  let last = params.res - 1u;
   let onBorder = any(gid == vec3<u32>(0u)) || any(gid == vec3<u32>(last));
   let i = cellIndex(gid);
-  if (onBorder && bitcast<f32>(atomicLoad(&dist[i])) > grid.skin) {
-    air[i] = 1u;
-  }
+  air[i] = select(0u, 1u, onBorder && bitcast<f32>(atomicLoad(&dist[i])) > skin[i]);

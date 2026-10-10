@@ -1,5 +1,5 @@
   let k = gid.x;
-  if (k >= frame.edgeCount) { return; }
+  if (k >= atomicLoad(&counts.edgeCount)) { return; }
   let e = edges[k];
   let c = abs(distance(verts[e.a].pos, verts[e.b].pos) - e.rest) / max(e.rest, 1e-12);
   atomicMax(&stats.maxResidual, bitcast<u32>(c));

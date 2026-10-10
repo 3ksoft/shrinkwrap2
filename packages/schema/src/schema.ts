@@ -1,78 +1,197 @@
-import { locations } from "@sandblaster/core";
 import { scope, wgsl } from "@schema-pop/schema";
+import { SHADER_IO } from "./shaderIo";
 
 export const $ = scope({
   ...wgsl.import(),
-  ...locations(["f32", "vec2f", "vec3f", "vec4f"], [0, 1, 2, 3, 4, 5, 6, 7]),
+  ...SHADER_IO,
 
   Vertex: {
-    pos: ["vec3f", "=", () => [0, 0, 0]],
-    invMass: "f32 = 1",
-    prevPos: ["vec3f", "=", () => [0, 0, 0]],
-    flags: "u32 = 0",
-    iterPos: ["vec3f", "=", () => [0, 0, 0]],
+    pos: "vec3f",
+    invMass: "f32",
+    prevPos: "vec3f",
+    id: "u32",
+    iterPos: "vec3f",
   },
 
   Adjacency: {
-    start: "u32 = 0",
-    count: "u32 = 0",
+    start: "u32",
+    count: "u32",
   },
 
   Edge: {
-    a: "u32 = 0",
-    b: "u32 = 0",
-    rest: "f32 = 0",
-    lambda: "f32 = 0",
-    corr: ["vec3f", "=", () => [0, 0, 0]],
+    a: "u32",
+    b: "u32",
+    rest: "f32",
+    lambda: "f32",
+    corr: "vec3f",
+  },
+
+  Tri: {
+    a: "u32",
+    b: "u32",
+    c: "u32",
   },
 
   Iteration: {
-    omega: "f32 = 1",
-    gamma: "f32 = 1",
+    omega: "f32",
+    gamma: "f32",
   },
 
-  Frame: {
-    gravity: ["vec3f", "=", () => [0, 0, 0]],
-    dt: "f32 = 0.016",
-    vertCount: "u32 = 0",
-    edgeCount: "u32 = 0",
-    damping: "f32 = 0.99",
-    stretchCompliance: "f32 = 0",
+  Params: {
+    gravity: "vec3f",
+    dt: "f32",
+    origin: "vec3f",
+    h: "f32",
+    selectedVertices: "vec3u",
+    res: "u32",
+    damping: "f32",
+    stretchCompliance: "f32",
+    skin: "f32",
+    ramp: "f32",
+    targetTriCount: "u32",
+    visibilityThreshold: "f32",
+    viewCone: "f32",
+    adaptTolerance: "f32",
+    pullOffset: "f32",
   },
 
-  Stats: {
-    maxResidual: "au32 = 0",
-    sumResidual: "au32 = 0",
+  Counts: {
+    vertCount: "au32",
+    edgeCount: "au32",
+    triCount: "au32",
   },
 
   TargetVertex: {
-    pos: ["vec3f", "=", () => [0, 0, 0]],
+    x: "f32",
+    y: "f32",
+    z: "f32",
   },
 
   TargetTri: {
-    a: "u32 = 0",
-    b: "u32 = 0",
-    c: "u32 = 0",
+    a: "u32",
+    b: "u32",
+    c: "u32",
   },
 
-  Grid: {
-    origin: ["vec3f", "=", () => [0, 0, 0]],
-    h: "f32 = 1",
-    res: "u32 = 0",
-    triCount: "u32 = 0",
-    skin: "f32 = 0",
-    ramp: "f32 = 0",
-  },
-
-  Sweep: {
-    axis: "u32 = 0",
-    pad: "u32 = 0",
+  Stats: {
+    maxResidual: "au32",
+    sumResidual: "au32",
   },
 
   MudStats: {
-    floodChanges: "au32 = 0",
-    area: "f32 = 0",
-    volume: "f32 = 0",
+    floodChanges: "au32",
+    repairs: "au32",
+    area: "f32",
+    volume: "f32",
+  },
+
+  MeshStats: {
+    area: "f32",
+    volume: "f32",
+    nonManifoldEdges: "au32",
+    openQuads: "au32",
+    overflow: "au32",
+  },
+
+  ChordStats: {
+    vertexDeficit: "au32",
+    vertexExcess: "au32",
+    edgeDeficit: "au32",
+    edgeExcess: "au32",
+    faceDeficit: "au32",
+    faceExcess: "au32",
+  },
+
+  DispatchArgs: {
+    x: "u32",
+    y: "u32",
+    z: "u32",
+  },
+
+  DrawArgs: {
+    vertexCount: "u32",
+    instanceCount: "u32",
+    firstVertex: "u32",
+    firstInstance: "u32",
+  },
+
+  Sweep: {
+    axis: "u32",
+  },
+
+  Jump: {
+    step: "u32",
+  },
+
+  AdaptPass: {
+    level: "u32",
+  },
+
+  CarvePass: {
+    view: "u32",
+  },
+
+  SymPass: {
+    thetaSpan: "f32",
+    offsetSpan: "f32",
+  },
+
+  SymResult: {
+    theta: "f32",
+    offset: "f32",
+    score: "f32",
+  },
+
+  VisStats: {
+    cells: "au32",
+    visibleCells: "au32",
+    minVisible: "au32",
+    maxVisible: "au32",
+    sumVisible: "au32",
+  },
+
+  CheckStats: {
+    intersections: "au32",
+    binOverflow: "au32",
+    needles: "au32",
+    minQuality: "au32",
+    flipped: "au32",
+    adjacencyErrors: "au32",
+  },
+
+  GapStats: {
+    maxDist: "au32",
+    unreached: "au32",
+  },
+
+  WrapStats: {
+    maxBurial: "au32",
+    cells: "au32",
+    unreached: "au32",
+  },
+
+  SheetView: {
+    right: "vec3f",
+    scale: "f32",
+    forward: "vec3f",
+    enabled: "u32",
+    pixel: "vec2f",
+    plane: "vec2f",
+  },
+
+  SheetFit: {
+    scale: "vec3f",
+    offset: "vec3f",
+  },
+
+  RenderCamera: {
+    viewProj: "mat4x4f",
+    eye: "vec3f",
+    mode: "u32",
+    colorSource: "u32",
+    foilSource: "u32",
+    appearance: "u32",
+    activeObject: "u32",
   },
 });
 

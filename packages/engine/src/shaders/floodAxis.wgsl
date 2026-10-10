@@ -1,4 +1,4 @@
-  if (gid.x >= grid.res || gid.y >= grid.res) { return; }
+  if (gid.x >= params.res || gid.y >= params.res) { return; }
   var step = vec3<u32>(1u, 0u, 0u);
   var base = vec3<u32>(0u, gid.x, gid.y);
   if (sweep.axis == 1u) {
@@ -10,16 +10,16 @@
   }
   var changes = 0u;
   var carry = false;
-  for (var k = 0u; k < grid.res; k++) {
+  for (var k = 0u; k < params.res; k++) {
     let i = cellIndex(base + step * k);
-    if (bitcast<f32>(atomicLoad(&dist[i])) <= grid.skin) { carry = false; continue; }
+    if (bitcast<f32>(atomicLoad(&dist[i])) <= skin[i]) { carry = false; continue; }
     if (air[i] != 0u) { carry = true; continue; }
     if (carry) { air[i] = 1u; changes++; }
   }
   carry = false;
-  for (var k = grid.res; k > 0u; k--) {
+  for (var k = params.res; k > 0u; k--) {
     let i = cellIndex(base + step * (k - 1u));
-    if (bitcast<f32>(atomicLoad(&dist[i])) <= grid.skin) { carry = false; continue; }
+    if (bitcast<f32>(atomicLoad(&dist[i])) <= skin[i]) { carry = false; continue; }
     if (air[i] != 0u) { carry = true; continue; }
     if (carry) { air[i] = 1u; changes++; }
   }

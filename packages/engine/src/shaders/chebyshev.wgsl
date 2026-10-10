@@ -1,5 +1,5 @@
   let i = gid.x;
-  if (i >= frame.vertCount) { return; }
+  if (i >= atomicLoad(&counts.vertCount)) { return; }
   var v = verts[i];
   let adj = adjacency[i];
   if (v.invMass <= 0.0 || adj.count == 0u) {

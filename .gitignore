@@ -2,3 +2,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 .direnv/
+
+packages/assets/out/

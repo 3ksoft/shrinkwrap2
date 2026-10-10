@@ -1,0 +1,389 @@
+// Silnik z artefaktu plus jedyne miejsce, które wpisuje `params` (README: jeden
+// główny bufor uniformów, wpisywany w całości).
+import {
+  CELL_GROUP,
+  defineShrinkwrapFromArtifact,
+  JUMP_STEPS,
+  ADAPT_LEVELS,
+  ADAPT_TOLERANCE,
+  PULL_OFFSET,
+  PULL_ROUNDS,
+  RELAX_ROUNDS,
+  BALANCE_ROUNDS,
+  GAP_HIST_BINS,
+  CHECK_BIN,
+  GAP_HIST_MAX,
+  VIS_VIEWS,
+  LIMITS,
+  LINE_GROUP,
+  SKIN_FLOOR,
+  SYM_LEVELS,
+  SYM_OFFSETS,
+  SYM_THETAS,
+  UNIFORM_STRIDE,
+  VIEW_CONE,
+  VIS_HIST_AREA_SCALE,
+  wideWorkgroups,
+} from "@shrinkwrap/engine";
+import type { TargetMesh } from "./mesh";
+
+export type ShrinkwrapEngine = Awaited<ReturnType<typeof createEngine>>;
+
+/** Rundy floodu (po trzy osie) w runtime: stała liczba zamiast czekania na zbieżność. */
+const FLOOD_ROUNDS = 8;
+/** Przejścia seed → flood → naprawa konfiguracji krytycznych, też stała liczba. */
+const REPAIR_PASSES = 4;
+/** Żądany skin: praktycznie zero, więc engine bierze podłogę SKIN_FLOOR · h. */
+const SKIN = 1e-9;
+/** Własności celu (widoczność, symetria) liczy się raz po wczytaniu, w najwyższej rozdzielczości kratki. */
+const ANALYSIS_RES = LIMITS.MAX_GRID_RES;
+
+/** Własności samego celu, niezależne od folii i jej rozdzielczości. */
+export interface TargetAnalysis {
+  /** Histogram widoczności celu ważony polem (VIS_HIST_BINS koszyków na [0, VIS_HIST_MAX]). */
+  visibility: number[];
+  /** Pionowa płaszczyzna symetrii: normalna (cos θ, 0, sin θ), n·x = offset; misfit = średnia odległość odbić od celu. */
+  symmetry: { theta: number; offset: number; misfit: number };
+  h: number;
+}
+
+export interface FoilStats {
+  vertCount: number;
+  edgeCount: number;
+  triCount: number;
+  area: number;
+  volume: number;
+  nonManifoldEdges: number;
+  openQuads: number;
+  overflow: number;
+  /** Próbki powietrza zamienione w błotko przez naprawę konfiguracji krytycznych. */
+  repairs: number;
+  /** Skin po podłodze: max(skin, SKIN_FLOOR · h); poniżej błotko przestaje być szczelne. */
+  skin: number;
+  h: number;
+  /** Odległość od celu do folii od strony celu, w h: maksimum, średnia ważona polem, trójkąty celu głębiej niż pas. */
+  gap: { max: number; mean: number; unreached: number };
+  /** Kontrola siatki: pary trójkątów, które się przecinają, igły, najgorsza jakość, przepełnione kubełki. */
+  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number };
+}
+
+type ParamsRecord = {
+  gravity: [number, number, number];
+  dt: number;
+  origin: [number, number, number];
+  h: number;
+  selectedVertices: [number, number, number];
+  res: number;
+  damping: number;
+  stretchCompliance: number;
+  skin: number;
+  ramp: number;
+  targetTriCount: number;
+  visibilityThreshold: number;
+  viewCone: number;
+  adaptTolerance: number;
+  pullOffset: number;
+};
+
+export async function createEngine() {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: "high-performance" });
+  if (!adapter) throw new Error("this browser does not provide WebGPU");
+  // Rzuty arkusza rysują folię przez drawIndirect z numerem rzutu w firstInstance; bez tej funkcji
+  // WebGPU traktuje firstInstance w argumentach pośrednich jako 0.
+  if (!adapter.features.has("indirect-first-instance")) throw new Error("this GPU does not support indirect-first-instance");
+  const device = await adapter.requestDevice({
+    requiredFeatures: ["indirect-first-instance"],
+    requiredLimits: {
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      maxBufferSize: adapter.limits.maxBufferSize,
+    },
+  });
+  device.addEventListener("uncapturederror", (event) =>
+    console.error((event as GPUUncapturedErrorEvent).error.message),
+  );
+
+  const sw = defineShrinkwrapFromArtifact();
+  const report = await sw.engine.compile({ device });
+  if (report.status !== "ok") throw new Error(`engine failed to compile: ${report.status}`);
+  const resources = sw.resources;
+  const programs = sw.programs;
+
+  const sweeps = new Uint32Array((3 * UNIFORM_STRIDE) / 4);
+  for (let axis = 0; axis < 3; axis++) sweeps[(axis * UNIFORM_STRIDE) / 4] = axis;
+  device.queue.writeBuffer(resources.sweep.gpu, 0, sweeps);
+  const jumps = new Uint32Array((JUMP_STEPS.length * UNIFORM_STRIDE) / 4);
+  JUMP_STEPS.forEach((step, k) => (jumps[(k * UNIFORM_STRIDE) / 4] = step));
+  device.queue.writeBuffer(resources.jump.gpu, 0, jumps);
+  const levels = new Float32Array((SYM_LEVELS.length * UNIFORM_STRIDE) / 4);
+  SYM_LEVELS.forEach(({ thetaSpan, offsetSpan }, k) => levels.set([thetaSpan, offsetSpan], (k * UNIFORM_STRIDE) / 4));
+  device.queue.writeBuffer(resources.symPass.gpu, 0, levels);
+  const adaptPasses = new Uint32Array((ADAPT_LEVELS * UNIFORM_STRIDE) / 4);
+  for (let l = 1; l <= ADAPT_LEVELS; l++) adaptPasses[((l - 1) * UNIFORM_STRIDE) / 4] = l;
+  device.queue.writeBuffer(resources.adaptPass.gpu, 0, adaptPasses);
+  const carvePasses = new Uint32Array((VIS_VIEWS.length * UNIFORM_STRIDE) / 4);
+  VIS_VIEWS.forEach((_, k) => (carvePasses[(k * UNIFORM_STRIDE) / 4] = k));
+  device.queue.writeBuffer(resources.carvePass.gpu, 0, carvePasses);
+
+  const params: ParamsRecord = {
+    gravity: [0, 0, 0],
+    dt: 0,
+    origin: [0, 0, 0],
+    h: 0,
+    selectedVertices: [0, 0, 0],
+    res: 0,
+    damping: 0,
+    stretchCompliance: 0,
+    skin: 0,
+    ramp: 0,
+    targetTriCount: 0,
+    visibilityThreshold: 0,
+    viewCone: VIEW_CONE,
+    adaptTolerance: ADAPT_TOLERANCE,
+    pullOffset: PULL_OFFSET,
+  };
+  const writeParams = () => resources.params.write(params);
+  writeParams();
+  /** `targetVisibility` należy do bieżącego celu; bez tego wypełnianie czytałoby id innego modelu. */
+  let analyzed = false;
+  /** Adaptacyjne Surface Nets: scalanie komórek według widoczności (wymaga analizy celu). */
+  let adaptive = true;
+  /** Dociąganie folii do celu na `params.pullOffset` (w h); wyłączone zostawia folię na skinie. */
+  let pull = true;
+  /** Relaksacja styczna po dociągnięciu: wyrównuje trójkąty po powierzchni offsetu. */
+  let relax = true;
+  /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie proste z rzutów `VIS_VIEWS`. */
+  let mudMode: "flood" | "views" = "flood";
+  /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
+  const setGrid = (res: number) => {
+    const h = (2 + 2 * SKIN) / (res - 8);
+    const origin = -1 - SKIN - 4 * h;
+    Object.assign(params, { origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h });
+    writeParams();
+    return h;
+  };
+
+  return {
+    device,
+    resources,
+    params,
+    writeParams,
+
+    loadTarget(mesh: TargetMesh): void {
+      const verts = mesh.positions.length / 3;
+      const tris = mesh.indices.length / 3;
+      if (verts > LIMITS.MAX_TARGET_VERTS || tris > LIMITS.MAX_TARGET_TRIS) {
+        throw new Error(`model too large: ${verts} vertices, ${tris} triangles`);
+      }
+      device.queue.writeBuffer(resources.targetVerts.gpu, 0, mesh.positions);
+      device.queue.writeBuffer(resources.targetTris.gpu, 0, mesh.indices);
+      params.targetTriCount = tris;
+      params.selectedVertices = [0, 0, 0];
+      writeParams();
+      analyzed = false;
+    },
+
+    /**
+     * Widoczność celu (zapisana przy celu, `targetVisibility`) i jego płaszczyzna symetrii, raz po
+     * wczytaniu modelu w ANALYSIS_RES. Folia w dowolnej rozdzielczości czyta już gotowe wyniki.
+     */
+    async analyzeTarget(): Promise<TargetAnalysis> {
+      const h = setGrid(ANALYSIS_RES);
+      const cells = Math.ceil(ANALYSIS_RES / CELL_GROUP);
+      const grid = { workgroups: [cells, cells, cells] } as const;
+      const triangles = { workgroups: wideWorkgroups(params.targetTriCount) };
+      sw.engine.submit((encoder) => {
+        encoder.compute({ label: "analyzeTarget" }, (pass) => {
+          pass.run(programs.clearGrid, grid);
+          pass.run(programs.splatDistance, triangles);
+          pass.run(programs.clearVisibility, { items: 1 });
+          pass.run(programs.measureVisibility, grid);
+          pass.run(programs.bakeVisibility, triangles);
+          pass.run(programs.clearVisHistogram, { items: resources.visHistogram.compiledInfo.count });
+          pass.run(programs.histogramVisibility, triangles);
+          pass.run(programs.clearSymmetry, { items: 1 });
+          SYM_LEVELS.forEach((_, k) => {
+            const level = { dynamicOffsets: { symPass: k * UNIFORM_STRIDE } };
+            pass.run(programs.symmetryScore, { workgroups: [SYM_THETAS * SYM_OFFSETS] }, level);
+            pass.run(programs.symmetryBest, { workgroups: [1] }, level);
+          });
+        });
+      });
+      const [histogram, symmetry] = await Promise.all([
+        resources.visHistogram.readback({ dropIfBusy: false, count: resources.visHistogram.compiledInfo.count }),
+        resources.symResult.readback({ dropIfBusy: false }),
+      ]);
+      analyzed = true;
+      const plane = symmetry as { theta: number; offset: number; score: number };
+      return {
+        visibility: (histogram as number[]).map((area) => area / VIS_HIST_AREA_SCALE),
+        symmetry: { theta: plane.theta, offset: plane.offset, misfit: plane.score },
+        h,
+      };
+    },
+
+    /**
+     * Błotko wokół celu i siatka folii z niego (Surface Nets), razem z jej polem i objętością.
+     */
+    async buildFoil(res: number): Promise<FoilStats> {
+      const h = setGrid(res);
+      const cells = Math.ceil(res / CELL_GROUP);
+      const lines = Math.ceil(res / LINE_GROUP);
+      const grid = { workgroups: [cells, cells, cells] } as const;
+      sw.engine.submit((encoder) => {
+        encoder.compute({ label: "foil" }, (pass) => {
+          pass.run(programs.clearGrid, grid);
+          pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
+          // Najbliższy trójkąt celu w komórkach pasa: czyta go wypełnianie zakrytego i renderer folii
+          // (wygląd celu pod folią).
+          pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
+          if (analyzed && params.visibilityThreshold > 0) {
+            // Wypełnianie zakrytego: jump flooding roznosi najbliższą komórkę celu na całą kratkę,
+            // a komórka z zakrytym najbliższym trójkątem we wnęce staje się błotkiem.
+            pass.run(programs.seedNearTarget, grid);
+            JUMP_STEPS.forEach((_, k) =>
+              pass.run(programs.jumpFloodAll, grid, {
+                dynamicOffsets: { jump: k * UNIFORM_STRIDE },
+                ...(k % 2 ? { resources: { nearSrc: resources.nearB, nearDst: resources.nearA } } : {}),
+              }),
+            );
+            pass.run(programs.markHidden, grid);
+          }
+          // Naprawa stawia ściany w `skin`, a `air` odbudowuje dopiero kolejny flood albo rzeźbienie, więc
+          // ostatnim krokiem jest powietrze.
+          for (let repair = 0; repair <= REPAIR_PASSES; repair++) {
+            if (repair > 0) pass.run(programs.repairMud, grid);
+            pass.run(programs.seedAir, grid);
+            if (mudMode === "views") {
+              VIS_VIEWS.forEach((_, k) => pass.run(programs.carveView, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }));
+              continue;
+            }
+            for (let round = 0; round < FLOOD_ROUNDS; round++) {
+              for (let axis = 0; axis < 3; axis++) {
+                pass.run(programs.floodAxis, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
+              }
+            }
+          }
+          pass.run(programs.clearMesh, { items: 1 });
+          pass.run(programs.seedAdapt, grid);
+          if (adaptive && analyzed) {
+            for (let level = 1; level <= ADAPT_LEVELS; level++) {
+              const blocks = Math.ceil(Math.floor((res - 1) / 2 ** level) / CELL_GROUP);
+              pass.run(programs.collapseBlocks, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
+            }
+            // Wyrównanie 2:1: sąsiednie liście różnią się najwyżej o poziom, inaczej trójkąty na styku się zawijały.
+            for (let round = 0; round < BALANCE_ROUNDS; round++) {
+              for (let level = ADAPT_LEVELS; level >= 2; level--) {
+                const blocks = Math.ceil(Math.floor((res - 1) / 2 ** level) / CELL_GROUP);
+                pass.run(programs.balanceLeaves, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
+              }
+            }
+          }
+          pass.run(programs.buildVertices, grid);
+          pass.run(programs.buildTriangles, grid);
+          pass.run(programs.countNonManifold, grid);
+          pass.run(programs.prepareDispatch, { items: 1 });
+          // Dociąganie na offset, rundy więzu cięciw (żadna nie wchodzi bliżej celu niż offset) i długości
+          // spoczynkowe krawędzi z nowych pozycji. Liczb wierzchołków i krawędzi CPU nie zna: dispatch na
+          // limit bufora, wątki ponad licznik wychodzą od razu.
+          // Lista sąsiadów (CSR wierzchołek → krawędzie): zliczenie, suma prefiksowa, wypełnienie, sortowanie.
+          pass.run(programs.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.scanAdjacency, { workgroups: [1, 1, 1] });
+          pass.run(programs.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          if (pull) {
+            pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            for (let round = 0; relax && round < RELAX_ROUNDS; round++) {
+              pass.run(programs.relaxFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+            for (let round = 0; round < PULL_ROUNDS; round++) {
+              pass.run(programs.pushChords, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.pushVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+            pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          }
+        });
+        encoder.compute({ label: "measureFoil" }, (pass) => {
+          pass.run(programs.measureMesh, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.finalizeMesh, { workgroups: [1, 1, 1] });
+          // Od strony celu: pole odległości od folii w pasie i najgorsza próbka każdego trójkąta celu.
+          pass.run(programs.clearGap, grid);
+          pass.run(programs.splatFoil, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.splatFoilNearest, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.measureGap, { workgroups: wideWorkgroups(params.targetTriCount) });
+          // Samoprzecięcia i igły: niezmienniki siatki, które będą pilnować każdej operacji na niej.
+          const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
+          pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
+          pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
+          pass.run(programs.checkAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        });
+      });
+      const [counts, stats, mud, gapStats, gapBins, checkStats] = await Promise.all([
+        resources.counts.readback({ dropIfBusy: false }),
+        resources.meshStats.readback({ dropIfBusy: false }),
+        resources.mudStats.readback({ dropIfBusy: false }),
+        resources.gapStats.readback({ dropIfBusy: false }),
+        resources.gapHistogram.readback({ dropIfBusy: false, count: GAP_HIST_BINS }),
+        resources.checkStats.readback({ dropIfBusy: false }),
+      ]);
+      const check = checkStats as FoilStats["check"];
+      const { maxDist, unreached } = gapStats as { maxDist: number; unreached: number };
+      const bins = gapBins as number[];
+      const binArea = bins.reduce((a, b) => a + b, 0);
+      const mean = bins.reduce((sum, a, k) => sum + (a * (k + 0.5) * GAP_HIST_MAX) / GAP_HIST_BINS, 0) / Math.max(binArea, 1);
+      return {
+        ...(counts as object),
+        ...(stats as object),
+        repairs: (mud as { repairs: number }).repairs,
+        skin: Math.max(SKIN, SKIN_FLOOR * h),
+        h,
+        gap: { max: new Float32Array(new Uint32Array([maxDist]).buffer)[0]! / h, mean, unreached },
+        check: { ...check, minQuality: new Float32Array(new Uint32Array([check.minQuality]).buffer)[0]! },
+      } as FoilStats;
+    },
+
+    /** Sposób budowy powietrza błotka od następnego `buildFoil`. */
+    setMud(value: "flood" | "views"): void {
+      mudMode = value;
+    },
+
+    /** Adaptacyjna rozdzielczość folii od następnego `buildFoil`. */
+    setAdaptive(value: boolean): void {
+      adaptive = value;
+    },
+
+    /** Dociąganie folii do celu na `offset` h od następnego `buildFoil`; null wyłącza. */
+    setPull(offset: number | null): void {
+      pull = offset !== null;
+      if (offset !== null) {
+        params.pullOffset = offset;
+        writeParams();
+      }
+    },
+
+    /** Relaksacja styczna po dociągnięciu od następnego `buildFoil`. */
+    setRelax(value: boolean): void {
+      relax = value;
+    },
+
+    /** Tolerancja płaskości scalania w h od następnego `buildFoil`. */
+    setAdaptTolerance(value: number): void {
+      params.adaptTolerance = value;
+      writeParams();
+    },
+
+    /** Próg widoczności: zakryte poniżej niego wypełnia błotko przy następnym `buildFoil`. */
+    setVisibilityThreshold(threshold: number): void {
+      params.visibilityThreshold = threshold;
+      writeParams();
+    },
+
+    select(ids: [number, number, number]): void {
+      params.selectedVertices = ids;
+      writeParams();
+    },
+  };
+}

@@ -1,14 +1,30 @@
 import { Sandblaster } from "@sandblaster/core";
 import { shrinkwrapArtifact } from "./shrinkwrap.artifact.generated";
-import { BUFFER_LABELS, LIMITS, SHADER_NAMES, UNIFORM_STRIDE, type ShaderName } from "./layout";
+import { ADAPT_LEVELS, BUFFER_LABELS, VIS_VIEWS, JUMP_STEPS, LIMITS, SHADER_NAMES, SYM_LEVELS, UNIFORM_STRIDE, type ShaderName } from "./layout";
 
 export function defineShrinkwrapFromArtifact() {
   const engine = Sandblaster.fromArtifact(shrinkwrapArtifact, {
     codec: "jit",
     buffers: {
       [BUFFER_LABELS.verts]: { readback: true },
+      [BUFFER_LABELS.counts]: { readback: true },
       [BUFFER_LABELS.stats]: { readback: true },
       [BUFFER_LABELS.mudStats]: { readback: true },
+      [BUFFER_LABELS.meshStats]: { readback: true },
+      [BUFFER_LABELS.chordStats]: { readback: true },
+      [BUFFER_LABELS.wrapStats]: { readback: true },
+      [BUFFER_LABELS.visStats]: { readback: true },
+      [BUFFER_LABELS.visHistogram]: { readback: true },
+      [BUFFER_LABELS.gapStats]: { readback: true },
+      [BUFFER_LABELS.gapHistogram]: { readback: true },
+      [BUFFER_LABELS.checkStats]: { readback: true },
+      [BUFFER_LABELS.symResult]: { readback: true },
+      [BUFFER_LABELS.symPass]: { size: SYM_LEVELS.length * UNIFORM_STRIDE },
+      [BUFFER_LABELS.jump]: { size: JUMP_STEPS.length * UNIFORM_STRIDE },
+      [BUFFER_LABELS.adaptPass]: { size: ADAPT_LEVELS * UNIFORM_STRIDE },
+      [BUFFER_LABELS.carvePass]: { size: VIS_VIEWS.length * UNIFORM_STRIDE },
+      [BUFFER_LABELS.triDispatch]: { usage: GPUBufferUsage.INDIRECT },
+      [BUFFER_LABELS.triDraw]: { usage: GPUBufferUsage.INDIRECT },
       [BUFFER_LABELS.iteration]: { size: LIMITS.MAX_ITERATIONS * UNIFORM_STRIDE },
       [BUFFER_LABELS.sweep]: { size: 3 * UNIFORM_STRIDE },
     },

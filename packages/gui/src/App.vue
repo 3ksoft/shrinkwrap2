@@ -1,0 +1,511 @@
+<script setup lang="ts">
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
+import { ADAPT_TOLERANCE, PULL_OFFSET, VIS_HIST_MAX } from "@shrinkwrap/engine";
+import { OrbitCamera } from "./camera";
+import Gizmo from "./Gizmo.vue";
+import HelpPanel from "./HelpPanel.vue";
+import Histogram from "./Histogram.vue";
+import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
+import { loadModel, parseModel, type TargetMesh } from "./mesh";
+import { Renderer } from "./renderer";
+import { registerSheet, type SheetSpec } from "./sheet";
+import { createActions, createUi, DISPLAYS, OBJECTS, POINTER_HINTS, SELECT_MODES } from "./ui";
+
+type ModelEntry = { set: string; name: string; format: string; url: string; sizeMb: number };
+
+const canvas = ref<HTMLCanvasElement>();
+const models = ref<ModelEntry[]>([]);
+const modelUrl = ref("");
+const status = ref("starting…");
+const error = ref("");
+const sets = computed(() => [...new Set(models.value.map((m) => m.set))]);
+const RESOLUTIONS = [16, 32, 64, 96, 128, 160, 192, 256];
+/** Najdrobniejsza kratka: siatka adaptacyjna scala ją tam, gdzie powierzchnia jest płaska albo zakryta. */
+const res = ref(256);
+/** Siatka folii: jednolita albo adaptacyjna (grubsza tam, gdzie cel jest mało widoczny). */
+const meshKind = ref<"uniform" | "adaptive">("adaptive");
+/** Dociąganie folii do celu: odległość w h albo wyłączone (folia na skinie). */
+const PULLS = [0.5, 0.25, 0.1];
+const pullOffset = ref<number | null>(PULL_OFFSET);
+watch(pullOffset, (value) => {
+  sw?.setPull(value);
+  void rebuildFoil();
+});
+/** Relaksacja styczna po dociągnięciu. */
+const relaxOn = ref(true);
+watch(relaxOn, (value) => {
+  sw?.setRelax(value);
+  void rebuildFoil();
+});
+/** Tolerancja płaskości scalania w h. */
+const TOLERANCES = [0.25, 0.5, 1, 2, 4, 8, 16];
+const tolerance = ref(ADAPT_TOLERANCE);
+watch(tolerance, (value) => {
+  sw?.setAdaptTolerance(value);
+  void rebuildFoil();
+});
+/** Błotko: flood z brzegu kratki albo rzeźbienie liniami prostymi z rzutów. */
+const mudKind = ref<"flood" | "views">("flood");
+watch(mudKind, (kind) => {
+  sw?.setMud(kind);
+  void rebuildFoil();
+});
+watch(meshKind, (kind) => {
+  sw?.setAdaptive(kind === "adaptive");
+  void rebuildFoil();
+});
+const ui = createUi();
+const sheetAvailable = ref(false);
+/** Tryby wyświetlania aktywnego obiektu; sheet tylko z wgranym arkuszem. */
+const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => d !== "sheet" || sheetAvailable.value));
+const foil = ref<FoilStats | null>(null);
+const analysis = ref<TargetAnalysis | null>(null);
+const threshold = ref(0);
+watch(threshold, (value) => {
+  sw?.setVisibilityThreshold(value);
+  void rebuildFoil();
+});
+const foilIssues = computed(() => {
+  const f = foil.value;
+  if (!f) return "";
+  const issues = [
+    f.overflow ? "buffer overflow (lower res)" : "",
+    f.nonManifoldEdges ? `${f.nonManifoldEdges} non-manifold edges` : "",
+    f.openQuads ? `${f.openQuads} open quads` : "",
+    f.check.intersections ? `${f.check.intersections} self-intersecting pairs` : "",
+    f.check.binOverflow ? "self-intersection check incomplete (bin overflow)" : "",
+    f.check.adjacencyErrors ? `${f.check.adjacencyErrors} adjacency errors` : "",
+  ];
+  return issues.filter(Boolean).join(" · ");
+});
+
+let sw: ShrinkwrapEngine | null = null;
+let renderer: Renderer | null = null;
+const camera = new OrbitCamera();
+const actions = createActions(ui, { select: (ids) => sw?.select(ids), resetCamera: () => camera.reset() });
+const run = (id: string) => actions.find((a) => a.id === id)?.run();
+let triCount = 0;
+let frame = 0;
+
+/** Arkusz rzutów obok modelu: `<model>.sheet.json` z obrazem i obwiedniami sylwetek; brak to brak arkusza. */
+async function loadSheet(url: string | null, mesh: TargetMesh) {
+  sheetAvailable.value = false;
+  renderer?.setSheet(null);
+  if (!url || !renderer) return;
+  const specUrl = url.replace(/\.(glb|ply)$/i, ".sheet.json");
+  const response = await fetch(specUrl).catch(() => null);
+  // Serwer deweloperski na brakujący plik odpowiada 200 z index.html, więc liczy się typ treści.
+  if (!response?.ok || !response.headers.get("content-type")?.includes("json")) return;
+  const spec = (await response.json()) as SheetSpec;
+  const blob = await (await fetch(new URL(spec.image, new URL(specUrl, location.href)))).blob();
+  renderer.setSheet({ image: await createImageBitmap(blob), views: registerSheet(mesh.positions, spec) });
+  sheetAvailable.value = true;
+}
+
+async function show(name: string, load: () => Promise<TargetMesh>, url: string | null = null) {
+  if (!sw) return;
+  error.value = "";
+  status.value = `loading ${name}…`;
+  try {
+    const mesh = await load();
+    sw.loadTarget(mesh);
+    // Obraz dekoduje przeglądarka; zepsuta tekstura nie blokuje modelu, tylko daje szarość.
+    const image = mesh.texture
+      ? await createImageBitmap(new Blob([mesh.texture.bytes as BlobPart], { type: mesh.texture.mimeType })).catch(() => undefined)
+      : undefined;
+    renderer?.setAppearance({
+      ...(mesh.colors ? { colors: mesh.colors } : {}),
+      ...(mesh.uvs ? { uvs: mesh.uvs } : {}),
+      ...(image ? { image } : {}),
+    });
+    triCount = mesh.indices.length / 3;
+    ui.selection = [0, 0, 0];
+    sw.select(ui.selection);
+    camera.reset();
+    status.value = `${name} · ${mesh.positions.length / 3} vertices · ${triCount} triangles`;
+    await loadSheet(url, mesh);
+    analysis.value = await sw.analyzeTarget();
+    await rebuildFoil();
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  }
+}
+
+// Suwak progu przebudowuje folię przy każdym ruchu: budowa w toku kończy się, a potem idzie jedna
+// z najnowszymi parametrami, zamiast kolejki wszystkich pośrednich.
+let building = false;
+let pending = false;
+async function rebuildFoil() {
+  if (!sw || triCount === 0) return;
+  if (building) {
+    pending = true;
+    return;
+  }
+  building = true;
+  try {
+    do {
+      pending = false;
+      foil.value = await sw.buildFoil(res.value);
+      renderer?.foilChanged();
+      // Nowa folia ma nowe id wierzchołków: stare zaznaczenie nic nie znaczy.
+      if (ui.view.active === "foil") {
+        ui.selection = [0, 0, 0];
+        sw.select(ui.selection);
+      }
+    } while (pending);
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  } finally {
+    building = false;
+  }
+}
+
+function pickModel() {
+  const entry = models.value.find((m) => m.url === modelUrl.value);
+  if (entry) void show(`${entry.name}.${entry.format}`, () => loadModel(entry.url), entry.url);
+}
+
+async function openFile(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  modelUrl.value = "";
+  await show(file.name, async () => parseModel(file.name, await file.arrayBuffer()));
+}
+
+function onKey(event: KeyboardEvent) {
+  // Tab przełącza obiekt także z fokusem na liście, a nie przenosi fokusu.
+  if (event.key !== "Tab" && (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement)) return;
+  const action = actions.find((a) => a.key === event.key);
+  if (!action) return;
+  event.preventDefault();
+  action.run();
+}
+
+function attachPointer(el: HTMLCanvasElement) {
+  let drag: { button: number; x: number; y: number; moved: number } | null = null;
+  el.addEventListener("contextmenu", (e) => e.preventDefault());
+  el.addEventListener("pointerdown", (e) => {
+    drag = { button: e.button, x: e.clientX, y: e.clientY, moved: 0 };
+    el.setPointerCapture(e.pointerId);
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    drag = { ...drag, x: e.clientX, y: e.clientY, moved: drag.moved + Math.abs(dx) + Math.abs(dy) };
+    if (drag.button === 0) camera.orbit(dx, dy);
+  });
+  el.addEventListener("pointerup", (e) => {
+    el.releasePointerCapture(e.pointerId);
+    const click = drag && drag.moved < 4 ? drag.button : null;
+    drag = null;
+    if (click === null || !renderer || !sw) return;
+    const rect = el.getBoundingClientRect();
+    const scale = el.width / rect.width;
+    void renderer.pick((e.clientX - rect.left) * scale, (e.clientY - rect.top) * scale)?.then(({ ids, hit }) => {
+      if (click === 0) {
+        ui.selection = ids;
+        sw?.select(ids);
+      }
+      if (click === 2 && hit) camera.center(hit);
+    });
+  });
+  el.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      camera.zoom(e.deltaY);
+    },
+    { passive: false },
+  );
+}
+
+const gizmoBasis = shallowRef(camera.basis());
+let gizmoKey = "";
+
+function loop() {
+  const key = `${camera.yaw},${camera.pitch}`;
+  if (key !== gizmoKey) {
+    gizmoKey = key;
+    gizmoBasis.value = camera.basis();
+  }
+  const el = canvas.value;
+  if (el && renderer) {
+    const dpr = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.round(el.clientWidth * dpr));
+    const height = Math.max(1, Math.round(el.clientHeight * dpr));
+    if (el.width !== width || el.height !== height) {
+      el.width = width;
+      el.height = height;
+    }
+    Object.assign(renderer.view, ui.view);
+    renderer.draw(camera, triCount);
+  }
+  frame = requestAnimationFrame(loop);
+}
+
+onMounted(async () => {
+  window.addEventListener("keydown", onKey);
+  try {
+    sw = await createEngine();
+    renderer = await Renderer.create(sw, canvas.value!);
+    attachPointer(canvas.value!);
+    frame = requestAnimationFrame(loop);
+    // PLY z Trellisa to ta sama siatka co GLB sprzed decymacji, bez tekstury: w menu tylko GLB.
+    models.value = await fetch("/models.json")
+      .then((r) => (r.ok ? r.json() : []))
+      .then((list: ModelEntry[]) => list.filter((m) => m.format !== "ply"))
+      .catch(() => []);
+    status.value = models.value.length ? "pick a model" : "no model catalog: bun scripts/link-models.ts";
+    const first = models.value[0];
+    if (first) {
+      modelUrl.value = first.url;
+      pickModel();
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+  }
+});
+
+onUnmounted(() => {
+  cancelAnimationFrame(frame);
+  window.removeEventListener("keydown", onKey);
+});
+</script>
+
+<template>
+  <canvas ref="canvas" />
+  <Gizmo :basis="gizmoBasis" @snap="(axis, sign) => camera.lookAlong(axis, sign)" />
+  <div class="header">
+    <div class="group" title="Tab">
+      <button v-for="o in OBJECTS" :key="o" :class="{ active: ui.view.active === o }" @click="ui.view.active !== o && run('toggle-active')">
+        {{ o }}
+      </button>
+    </div>
+    <div class="group">
+      <button
+        v-for="m in SELECT_MODES"
+        :key="m.mode"
+        :class="{ active: ui.view.mode === m.mode, icon: true }"
+        :title="`${m.mode} ${m.label}`"
+        @click="run(`select-${m.label}`)"
+      >
+        <svg viewBox="0 0 16 16" width="16" height="16">
+          <rect x="2.5" y="2.5" width="11" height="11" :class="{ fill: m.mode === 3 }" />
+          <line v-if="m.mode === 2" x1="2.5" y1="13.5" x2="13.5" y2="13.5" class="accent" />
+          <circle v-if="m.mode === 1" cx="2.5" cy="13.5" r="2.2" class="dot" />
+        </svg>
+      </button>
+    </div>
+    <label>
+      display
+      <select v-model="ui.view[ui.view.active]">
+        <option v-for="d in displays" :key="d" :value="d">{{ d }}</option>
+      </select>
+    </label>
+  </div>
+  <div class="panel file">
+    <select v-model="modelUrl" @change="pickModel">
+      <option value="" disabled>model…</option>
+      <optgroup v-for="set in sets" :key="set" :label="set">
+        <option v-for="m in models.filter((x) => x.set === set)" :key="m.url" :value="m.url">
+          {{ m.name }}.{{ m.format }} ({{ m.sizeMb }} MB)
+        </option>
+      </optgroup>
+    </select>
+    <label class="button">
+      import
+      <input type="file" accept=".glb,.ply" hidden @change="openFile" />
+    </label>
+  </div>
+  <div class="panel settings">
+    <div class="title">foil build</div>
+    <label>
+      res
+      <select v-model.number="res" @change="rebuildFoil">
+        <option v-for="r in RESOLUTIONS" :key="r" :value="r">{{ r }}</option>
+      </select>
+    </label>
+    <label>
+      mud
+      <select v-model="mudKind">
+        <option value="flood">flood</option>
+        <option value="views">views</option>
+      </select>
+    </label>
+    <label>
+      mesh
+      <select v-model="meshKind">
+        <option value="uniform">uniform</option>
+        <option value="adaptive">adaptive</option>
+      </select>
+    </label>
+    <label title="pull foil vertices to this distance from the target">
+      pull
+      <select v-model="pullOffset">
+        <option :value="null">off</option>
+        <option v-for="o in PULLS" :key="o" :value="o">{{ o }} h</option>
+      </select>
+    </label>
+    <label v-if="pullOffset !== null" title="tangential relaxation after pulling: evens out triangles on the offset surface">
+      relax
+      <input v-model="relaxOn" type="checkbox" />
+    </label>
+    <label v-if="meshKind === 'adaptive'" title="flatness tolerance of merged cells">
+      tol
+      <select v-model.number="tolerance">
+        <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
+      </select>
+    </label>
+  </div>
+  <div class="panel info">
+    <div class="muted">{{ status }}</div>
+    <template v-if="analysis">
+      <div class="title">target</div>
+      <div class="muted">
+        symmetry θ {{ ((analysis.symmetry.theta * 180) / Math.PI).toFixed(1) }}° · offset {{ analysis.symmetry.offset.toFixed(3) }} · misfit
+        {{ (analysis.symmetry.misfit / analysis.h).toFixed(2) }} h
+      </div>
+      <Histogram v-if="ui.view.target === 'visibility'" v-model="threshold" :bins="analysis.visibility" :max="VIS_HIST_MAX" />
+    </template>
+    <template v-if="foil">
+      <div class="title">foil</div>
+      <div class="muted">{{ foil.vertCount }} vertices · {{ foil.triCount }} triangles · χ {{ foil.vertCount - foil.edgeCount + foil.triCount }}</div>
+      <div class="muted">area {{ foil.area.toFixed(4) }} · volume {{ foil.volume.toFixed(4) }}</div>
+      <div class="muted">mud repairs {{ foil.repairs }} · h {{ foil.h.toFixed(4) }}</div>
+      <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
+        gap max {{ foil.gap.max.toFixed(2) }} h · mean {{ foil.gap.mean.toFixed(2) }} h (s {{ (foil.skin / foil.h).toFixed(2) }} h)<template v-if="foil.gap.unreached">
+          · {{ foil.gap.unreached }} target triangles deeper than the band</template>
+      </div>
+      <div class="muted" title="pairs of foil triangles that cross each other; needles: quality 4√3·area/Σ edge² below 0.1">
+        self-intersections {{ foil.check.intersections }} · flipped {{ foil.check.flipped }} · needles {{ foil.check.needles }} · worst quality {{ foil.check.minQuality.toFixed(3) }}
+      </div>
+      <div v-if="foilIssues" class="error">{{ foilIssues }}</div>
+    </template>
+    <template v-if="ui.selection.some((id) => id > 0)">
+      <div class="title">selection</div>
+      <div class="muted">{{ ui.view.active }} · {{ ui.selection.filter((id) => id > 0).join(", ") }}</div>
+    </template>
+    <div v-if="error" class="error">{{ error }}</div>
+  </div>
+  <HelpPanel v-model:open="ui.help" :actions="actions" :hints="POINTER_HINTS" />
+</template>
+
+<style scoped>
+.header {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  background: rgba(15, 18, 22, 0.85);
+  border: 1px solid #2a3038;
+  border-radius: 6px;
+}
+.group {
+  display: flex;
+}
+.group button {
+  border-radius: 0;
+}
+.group button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+.group button:last-child {
+  border-radius: 0 4px 4px 0;
+}
+button.icon {
+  display: flex;
+  align-items: center;
+  padding: 3px 6px;
+}
+svg rect,
+svg line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+}
+svg rect.fill {
+  fill: currentColor;
+  fill-opacity: 0.55;
+}
+svg line.accent {
+  stroke-width: 3;
+}
+svg circle.dot {
+  fill: currentColor;
+}
+.panel {
+  position: fixed;
+  top: 12px;
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  background: rgba(15, 18, 22, 0.85);
+  border: 1px solid #2a3038;
+  border-radius: 6px;
+}
+.file {
+  left: 12px;
+  align-items: center;
+}
+/* Ustawienia budowy folii pod panelem pliku, w kolumnie: etykieta po lewej, wybór po prawej. */
+.settings {
+  top: 64px;
+  left: 12px;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings label {
+  justify-content: space-between;
+  gap: 12px;
+}
+/* Jak N-panel w Blenderze: informacje po prawej, pod nimi nic, gizmo w rogu. */
+.info {
+  right: 12px;
+  width: 340px;
+  flex-direction: column;
+  gap: 4px;
+}
+.title {
+  margin-top: 4px;
+  color: #c9d1d9;
+  font-weight: 600;
+}
+.title:first-child {
+  margin-top: 0;
+}
+select,
+button,
+.button {
+  font: inherit;
+  color: inherit;
+  background: #1b2027;
+  border: 1px solid #2f3640;
+  border-radius: 4px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+select {
+  max-width: 320px;
+}
+label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+button.active {
+  border-color: #ff8c1a;
+  color: #ffb066;
+}
+.muted {
+  color: #8a929c;
+}
+.error {
+  color: #ff6b6b;
+  white-space: pre-wrap;
+}
+</style>

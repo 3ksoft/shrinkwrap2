@@ -1,7 +1,3 @@
-fn cellOpen(i: u32) -> bool {
-    return bitcast<f32>(atomicLoad(&dist[i])) > grid.skin;
-}
-
 fn mudDensity(c: vec3<i32>) -> f32 {
     if (!inGrid(c)) { return 0.0; }
     let i = cellIndex(vec3<u32>(c));
@@ -18,6 +14,6 @@ fn mudDensity(c: vec3<i32>) -> f32 {
     }
     if (!border) { return select(1.0, 0.0, outside); }
     let d = bitcast<f32>(atomicLoad(&dist[i]));
-    let ramp = clamp(0.5 + (grid.skin - d) / grid.ramp, 0.0, 1.0);
+    let ramp = clamp(0.5 + (skin[i] - d) / params.ramp, 0.0, 1.0);
     return select(max(ramp, 0.5), min(ramp, 0.5), outside);
 }

@@ -1,15 +1,97 @@
 export const LIMITS = {
   MAX_VERTS: 163842,
   MAX_EDGES: 491520,
+  MAX_TRIS: 327680,
   MAX_ITERATIONS: 256,
-  MAX_TARGET_VERTS: 1 << 20,
-  MAX_TARGET_TRIS: 1 << 20,
+  MAX_TARGET_VERTS: 1 << 23,
+  MAX_TARGET_TRIS: 1 << 24,
   MAX_GRID_RES: 256,
 } as const;
 
 export const UNIFORM_STRIDE = 256;
 export const ITERATION_BYTES = 8;
-export const SWEEP_BYTES = 8;
+export const SWEEP_BYTES = 4;
+export const JUMP_BYTES = 4;
+export const ADAPT_BYTES = 4;
+export const CARVE_BYTES = 4;
+/**
+ * Adaptacyjne Surface Nets: komórki dualne scalają się w kostki 2^l (l = 1…ADAPT_LEVELS), gdy
+ * topologia na to pozwala, a powierzchnia w kostce jest płaska (`Params.adaptTolerance`) albo cel
+ * mało widoczny (przy v ≥ ADAPT_FULL_VISIBILITY widoczność nie pozwala, przy v = 0 pozwala na
+ * najgrubszy poziom). Te same liczby w `includes/octree.wgsl`.
+ */
+export const ADAPT_LEVELS = 4;
+export const ADAPT_FULL_VISIBILITY = 0.5;
+/** Rundy wyrównania 2:1 (każda: poziomy od najgrubszego do 2). */
+export const BALANCE_ROUNDS = 3;
+/** Domyślna odległość dociągniętej folii od celu w h (`Params.pullOffset`). */
+export const PULL_OFFSET = 0.25;
+/** Rundy więzu cięciw po dociągnięciu (`pushChords`, `pushVerts`). */
+export const PULL_ROUNDS = 4;
+/** Rundy relaksacji stycznej po dociągnięciu (`relaxFoil`, `commitRelax`). */
+export const RELAX_ROUNDS = 4;
+/** Grupa sumy prefiksowej listy sąsiadów; ta sama liczba w `includes/scan.wgsl`. */
+export const SCAN_GROUP = 256;
+/** Domyślna tolerancja płaskości scalania w h (`Params.adaptTolerance`). */
+export const ADAPT_TOLERANCE = 0.5;
+export const SYM_PASS_BYTES = 8;
+/**
+ * Szukanie pionowej płaszczyzny symetrii: siatka SYM_THETAS × SYM_OFFSETS kandydatów na poziom,
+ * okno każdego poziomu to 4 kroki poprzedniego wokół najlepszego kandydata. Te same liczby
+ * kandydatów w `symmetryScore.wgsl` i `symmetryBest.wgsl`.
+ */
+export const SYM_THETAS = 32;
+export const SYM_OFFSETS = 32;
+export const SYM_LEVELS = [
+  { thetaSpan: Math.PI, offsetSpan: 0.4 },
+  { thetaSpan: (4 * Math.PI) / 32, offsetSpan: (4 * 0.4) / 32 },
+  { thetaSpan: (16 * Math.PI) / (32 * 32), offsetSpan: (16 * 0.4) / (32 * 32) },
+] as const;
+/**
+ * Rzuty, z których ogląda się asset, w konwencji glTF: Y w górę, przód patrzy w +Z, więc lewy bok
+ * postaci jest w +X, a prawy w −X. Przód, tył, oba boki i cztery ujęcia izometryczne z góry po
+ * przekątnych (elewacja 35.3°), jednostkowe. Ta sama lista w `includes/visibility.wgsl`.
+ */
+const ISO = 1 / Math.sqrt(3);
+export const VIS_VIEWS = [
+  [0, 0, 1],
+  [0, 0, -1],
+  [1, 0, 0],
+  [-1, 0, 0],
+  [ISO, ISO, ISO],
+  [-ISO, ISO, ISO],
+  [-ISO, ISO, -ISO],
+  [ISO, ISO, -ISO],
+] as const;
+/** Rekordy `triDraw`: 0 rysuje folię, 1 + k rysuje ją dla rzutu arkusza k (firstInstance = k). */
+export const FOIL_DRAWS = 4;
+/** Promienie na rzut, rozłożone w stożku tolerancji `Params.viewCone`. */
+export const VIS_VIEW_RAYS = 48;
+/** Domyślna tolerancja rzutu: półkąt stożka. */
+export const VIEW_CONE = (30 * Math.PI) / 180;
+/** Histogram widoczności celu: koszyki na [0, VIS_HIST_MAX], ostatni zbiera resztę; te same liczby w `histogramVisibility.wgsl`. */
+export const VIS_HIST_BINS = 32;
+export const VIS_HIST_MAX = 1;
+/**
+ * Odległość od celu do folii: histogram ważony polem trójkątów celu, koszyki na [0, GAP_HIST_MAX] h,
+ * ostatni zbiera resztę. Te same liczby w `includes/gap.wgsl`.
+ */
+export const GAP_HIST_BINS = 32;
+/**
+ * Kontrola folii: trójkąty w kubełkach CHECK_BIN³ komórek (pojemność CHECK_BIN_CAP) do testu
+ * samoprzecięć, igła to jakość 4√3·pole / Σ l² poniżej NEEDLE_QUALITY. Te same liczby w `includes/check.wgsl`.
+ */
+export const CHECK_BIN = 4;
+export const CHECK_BIN_CAP = 128;
+export const NEEDLE_QUALITY = 0.1;
+export const CHECK_BINS = Math.ceil(LIMITS.MAX_GRID_RES / CHECK_BIN) ** 3;
+export const GAP_HIST_MAX = 8;
+/** Pole trójkąta w histogramie jako u32: pole · 2^24 (cel mieści się w [-1, 1]³). */
+export const VIS_HIST_AREA_SCALE = 1 << 24;
+/** Podłoga skinu w ułamku h; ta sama wartość co `SKIN_FLOOR` w `includes/grid.wgsl`. */
+export const SKIN_FLOOR = 0.6;
+/** Kroki jump floodingu w komórkach; parzysta liczba przejść kończy ping-pong w `nearA`. */
+export const JUMP_STEPS = [64, 32, 16, 8, 4, 2, 1, 1] as const;
 export const CELL_GROUP = 4;
 export const LINE_GROUP = 8;
 export const REDUCE_GROUP = 256;
@@ -24,14 +106,63 @@ export const SHADER_NAMES = [
   "measureResidual",
   "clearGrid",
   "splatDistance",
+  "splatNearest",
+  "seedNearTarget",
+  "jumpFloodAll",
+  "markHidden",
   "seedAir",
   "floodAxis",
+  "carveView",
+  "repairMud",
+  "seedNearAir",
+  "jumpFlood",
+  "measureBurial",
+  "clearVisibility",
+  "measureVisibility",
+  "bakeVisibility",
+  "clearVisHistogram",
+  "histogramVisibility",
+  "clearSymmetry",
+  "symmetryScore",
+  "symmetryBest",
   "measureMud",
   "finalizeMud",
+  "clearMesh",
+  "seedAdapt",
+  "collapseBlocks",
+  "balanceLeaves",
+  "buildVertices",
+  "buildTriangles",
+  "countNonManifold",
+  "prepareDispatch",
+  "clearAdjacency",
+  "countAdjacency",
+  "scanAdjacency",
+  "fillAdjacency",
+  "sortAdjacency",
+  "checkAdjacency",
+  "pullFoil",
+  "relaxFoil",
+  "commitRelax",
+  "pushChords",
+  "pushVerts",
+  "restEdges",
+  "measureMesh",
+  "finalizeMesh",
+  "clearGap",
+  "splatFoil",
+  "splatFoilNearest",
+  "measureGap",
+  "clearCheck",
+  "measureQuality",
+  "binFoil",
+  "intersectFoil",
+  "clearChord",
+  "measureChord",
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "check", "pull", "pullStart", "pullScale", "scan", "relax"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -39,18 +170,60 @@ export const BUFFER_LABELS = {
   adjacency: "adjacency",
   vertEdges: "vertEdges",
   edges: "edges",
-  frame: "frame",
+  params: "params",
+  counts: "counts",
   iteration: "iteration",
   stats: "stats",
   targetVerts: "targetVerts",
   targetTris: "targetTris",
-  grid: "grid",
   sweep: "sweep",
   dist: "dist",
   air: "air",
   partials: "partials",
   mudStats: "mudStats",
+  cellVert: "cellVert",
+  tris: "tris",
+  meshStats: "meshStats",
+  triDispatch: "triDispatch",
+  triDraw: "triDraw",
+  chordStats: "chordStats",
+  skin: "skin",
+  nearTri: "nearTri",
+  nearA: "nearA",
+  nearB: "nearB",
+  jump: "jump",
+  adaptPass: "adaptPass",
+  carvePass: "carvePass",
+  foilDist: "foilDist",
+  foilTri: "foilTri",
+  targetGap: "targetGap",
+  gapStats: "gapStats",
+  gapHistogram: "gapHistogram",
+  binCount: "binCount",
+  binTris: "binTris",
+  foilCheck: "foilCheck",
+  checkStats: "checkStats",
+  pullPush: "pullPush",
+  pullDir: "pullDir",
+  vertDegree: "vertDegree",
+  cellLevel: "cellLevel",
+  blockVis: "blockVis",
+  wrapStats: "wrapStats",
+  visibility: "visibility",
+  visStats: "visStats",
+  targetVisibility: "targetVisibility",
+  visHistogram: "visHistogram",
+  symPass: "symPass",
+  symScores: "symScores",
+  symResult: "symResult",
 } as const;
+
+/** Dispatch 1D rozłożony na dwa wymiary, gdy grup jest więcej niż limit jednego wymiaru. */
+export function wideWorkgroups(items: number, groupSize = 64, maxPerDimension = 65535): [number, number, number] {
+  const groups = Math.ceil(items / groupSize);
+  const y = Math.ceil(groups / maxPerDimension);
+  return [Math.ceil(groups / y), y, 1];
+}
 
 export interface ChebyshevSchedule {
   readonly iterations: number;

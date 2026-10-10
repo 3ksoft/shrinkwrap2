@@ -1,15 +1,42 @@
 # GUI
 
-Pakiet `gui` przyjdzie po silniku. Źródło: `shrinkrwap/packages/app/src`.
+Pakiet `gui`: Vue + Vite. Źródło pomysłów: `shrinkrwap/packages/app/src`.
+
+## Stan
+
+```sh
+bun run --cwd packages/gui models:shapes # sfera, sześcian, rura, dwie sfery z testów silnika → generated/shapes
+bun run --cwd packages/gui models:link   # katalog modeli → public/models.json (symlinki, poza repo)
+bun run --cwd packages/gui dev           # http://localhost:5191
+nix develop -c /run/current-system/sw/bin/bun packages/gui/test/render.ts   # renderer bez przeglądarki
+```
+
+- Model celu z listy albo z pliku `.glb` lub `.ply`. Loader bierze pozycje i indeksy (z PLY także kolory wierzchołków), normalizuje do [-1, 1]³ i wpisuje je wprost do `targetVerts` i `targetTris` silnika.
+- PLY z TRELLIS-a to surowa siatka sprzed decymacji: 5–15× gęstsza niż GLB, z kolorami wierzchołków, ale z gorszą topologią (patrz `bun run --cwd packages/gui models:measure`). Limity celu (`MAX_TARGET_TRIS` = 16.7M) mieszczą największy plik z katalogu (`crates`, 13.9M ścian). Kolory leżą w osobnym buforze renderera, a siatka krawędzi wygasa na trójkątach mniejszych niż kilka pikseli.
+- Renderer to osobny silnik sandblastera w GUI. Adoptuje bufory celu i `params` z silnika (ten sam `GPUBuffer`) i rysuje przez vertex pulling, bez kopii geometrii.
+- Wygląd: GLB z teksturą base color (UV + obraz webp, dekoduje przeglądarka; tekstura renderera zmienia rozmiar z modelem), PLY z kolorami wierzchołków, reszta szara. Bez mipmap, więc z daleka tekstura migocze.
+- Model kontrolek (`src/ui.ts`): jeden stan widoku (`View`: aktywny obiekt, tryb zaznaczania, tryb wyświetlania celu i folii) plus zaznaczenie, i tabela akcji `{ id, label, key, run }`. Przycisk w nagłówku i skrót wołają tę samą akcję, a panel pomocy powstaje z tabeli. Nowa funkcja to nowa akcja albo nowy tryb wyświetlania, a nie checkbox czy litera obsłużona osobno.
+- Panele: plik w lewym górnym rogu (wybór modelu, import), informacje w prawym górnym (stan, symetria i histogram celu, statystyki folii, zaznaczenie, błędy), pomoc w lewym dolnym, zwinięta do przycisku `?` (klawisz `?`).
+- Nagłówek jak w Blenderze: obiekt `target` / `foil` (Tab), tryb zaznaczania wierzchołek / krawędź / ściana (1/2/3, ikony) i tryb wyświetlania aktywnego obiektu. Cel: `appearance`, `gray`, `visibility`, `gap` (odległość od celu do folii ponad skin), `hidden`. Folia: `glass`, `solid`, `sheet` (tylko z arkuszem), `check` (przebicia, igły, odwrócone), `hidden`.
+- Ustawienia budowy folii są w osobnym panelu pod panelem pliku („foil build”): res (domyślnie 256, najdrobniejsza kratka), błotko (`mud`: flood albo rzeźbienie z rzutów), siatka (`mesh`: jednolita albo adaptacyjna, domyślnie adaptacyjna), dociąganie do celu (`pull`, domyślnie 0.25 h) i tolerancja płaskości scalania (`tol`, 0.25–16 h).
+- Lewy przycisk obraca, kółko przybliża, `r` resetuje kamerę. Gizmo osi w prawym dolnym rogu: klik w oś ustawia widok wzdłuż niej.
+- Pick to osobny przebieg na żądanie, tylko dla aktywnego obiektu: cel `rgba32uint` z 1-based id pod kursorem i `rgba16float` z punktem świata. Klik czyta po jednym pikselu z obu. Przy aktywnym celu klik przechodzi przez folię, przy aktywnej folii trafia ją; ukrytego obiektu nie da się zaznaczyć.
+  - Lewy klik zaznacza w trybie 1/2/3 i wpisuje id do `params.selectedVertices`. `RenderCamera.activeObject` mówi shaderowi, który obiekt je podświetla (wspólna funkcja `highlight`, z barycentryków). Zmiana obiektu, trybu, modelu albo nowa folia czyści zaznaczenie.
+  - Prawy klik centruje kamerę na trafionym punkcie aktywnego obiektu.
+- Folia: po wczytaniu modelu `buildFoil(res, skin)` buduje błotko na GPU (5 × seed i 8 rund floodu, między nimi 4 naprawy konfiguracji krytycznych) i siatkę Surface Nets. Panel pokazuje V, F, χ, pole i objętość folii, liczbę napraw błotka, h oraz ostrzeżenia. Skinu nie ma w HUD: engine bierze podłogę 0.6 h. Widoczność celu liczy się raz po zmianie modelu; tryb `visibility` celu koloruje nią cel i pokazuje histogram widoczności ważony polem (skala logarytmiczna), który jest suwakiem progu: przeciągnięcie zmienia `Params.visibilityThreshold` bez przebudowy, a podpis podaje procent pola celu poniżej progu.
+- Paleta (`src/palette.ts`) to `heat` ze starego projektu: niebieski przy zerze, przez zielony, ciemnoczerwony przy jedynce. Widoczność: zakryte niebiesko, widoczne czerwono, poniżej progu przygaszone do 45 %, brak pomiaru szaro. Jedna definicja daje funkcje TS dla HUD i kod WGSL dla renderera, więc słupek histogramu i trójkąt na modelu mają ten sam kolor.
+- Wypełnianie zakrytego: przy progu > 0 `buildFoil` wypełnia błotkiem wnęki, których najbliższy trójkąt celu jest poniżej progu (README: Wypełnianie zakrytego). Suwak przebudowuje folię; budowa w toku kończy się, potem idzie jedna z najnowszym progiem. Bez analizy bieżącego modelu wypełnianie jest pomijane.
+- Po wczytaniu modelu `analyzeTarget` liczy w 256³ widoczność i płaszczyznę symetrii; HUD pokazuje kąt, przesunięcie i dopasowanie płaszczyzny.
+- Renderer rysuje folię drugim programem przez `drawIndirect` z `triDraw`. W trybie `glass` półprzezroczyście z siatką, `solid` kryjąco, `sheet` w kolorach rzutu frontu, a tam, gdzie front nie sięga, z teksturą celu dopasowaną do barw frontu (`sheetFit`, test `test/sheetFit.ts`).
 
 ## Bierzemy
 
 | co | skąd |
 |---|---|
-| sterowanie viewportem: orbita, zoom, pan | `render/camera.ts` (`OrbitCamera`), obsługa pointer/wheel w `app.ts` |
-| tryby zaznaczania 1/2/3: wierzchołek / krawędź / ściana | klawisze w `app.ts`, podświetlenie w `shaders/filmFragment.wgsl`, `shaders/filmFacets.wgsl` |
-| font bitmapowy | `shaders/font.wgsl`, `scripts/gen-font.ts` |
-| wybór modelu | wiersz `model` w `hud.ts` (sam `<select>`) |
+| sterowanie viewportem: orbita, zoom, centrowanie (zrobione); pan | `render/camera.ts` (`OrbitCamera`), obsługa pointer/wheel w `app.ts` |
+| tryby zaznaczania 1/2/3: wierzchołek / krawędź / ściana (zrobione na celu i folii) | klawisze w `app.ts`, podświetlenie w `shaders/filmFragment.wgsl`, `shaders/filmFacets.wgsl` |
+| font bitmapowy (przeniesiony, nieużywany) | `shaders/font.wgsl`, `scripts/gen-font.ts` |
+| wybór modelu (zrobione) | wiersz `model` w `hud.ts` (sam `<select>`) |
 | reset | klawisz `r` |
 | play / pause | spacja |
 | step | `.` = 1 klatka, `>` = 10 klatek |
@@ -23,4 +50,4 @@ Pakiet `gui` przyjdzie po silniku. Źródło: `shrinkrwap/packages/app/src`.
 ## Zasady
 
 - CPU nie zna siatki. Renderer czyta bufory silnika bezpośrednio, bez readbacku geometrii.
-- Wybór elementu pod kursorem: dziś raycast na CPU (`render/pick.ts`). W shrinkwrap2 do przeniesienia na GPU — pass ID albo raycast w compute — żeby nie wymagał kopii siatki po stronie CPU.
+- Wybór elementu pod kursorem idzie przez pass ID na GPU, nie przez raycast na CPU. CPU dostaje tylko id i punkt pod kursorem.
