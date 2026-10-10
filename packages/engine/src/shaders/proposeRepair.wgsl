@@ -1,7 +1,9 @@
   // Kandydat naprawy (znacznik z `markRepair`): kolaps krawędzi (a, b) z trójkątami (a, b, c), (b, a, d) do
-  // środka, gdy krawędź jest najwyżej REPAIR_EDGE · h, wspólni sąsiedzi a i b to tylko c i d (warunek łącza),
-  // c i d mają stopień ≥ 5 (w rundzie tracą najwyżej połowę krawędzi), nowy wierzchołek ≥ 3, a trójkąty
-  // wachlarzy nie są zdegenerowane. Klucz (krótsza wyżej, hash środka) zastępuje znacznik w `edgeFlip`.
+  // środka albo jednego z końców (ten z najlepszym najgorszym trójkątem wachlarzy, w bitach klucza), gdy krawędź
+  // jest najwyżej REPAIR_EDGE · h, wspólni sąsiedzi a i b to tylko c i d (warunek łącza), c i d mają stopień
+  // ≥ 5 (w rundzie tracą najwyżej połowę krawędzi), nowy wierzchołek ≥ 3, a trójkąty wachlarzy mają jakość co
+  // najmniej REPAIR_QUALITY. Igła z wierzchołkiem prawie na przeciwległym boku znika, gdy ten wierzchołek
+  // zwija się na koniec krawędzi. Klucz (krótsza wyżej, hash środka, punkt kolapsu) zastępuje znacznik.
   let k = gid.y * nwg.x * 64u + gid.x;
   if (k >= arrayLength(&edgeFlip) || edgeFlip[k] == 0u) { return; }
   edgeFlip[k] = 0u;
@@ -21,6 +23,16 @@
     let x = otherEnd(vertEdges[j], e.a);
     if (x != e.b && x != c && x != d && linked(e.b, x)) { return; }
   }
-  let m = 0.5 * (pa + pb);
-  if (!repairFanOk(e.a, t0, t1, m) || !repairFanOk(e.b, t0, t1, m)) { return; }
-  edgeFlip[k] = collapseKey(len, limit, m);
+  // Punkty w kolejności COLLAPSE_AT_MID, COLLAPSE_AT_A, COLLAPSE_AT_B.
+  let points = array<vec3f, 3>(0.5 * (pa + pb), pa, pb);
+  var best = 0u;
+  var bestQuality = -1.0;
+  for (var s = 0u; s < 3u; s++) {
+    let q = min(repairFanQuality(e.a, t0, t1, points[s]), repairFanQuality(e.b, t0, t1, points[s]));
+    if (q > bestQuality) {
+      bestQuality = q;
+      best = s;
+    }
+  }
+  if (bestQuality < REPAIR_QUALITY) { return; }
+  edgeFlip[k] = collapseKey(len, limit, points[0]) | best;

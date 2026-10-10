@@ -518,7 +518,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edgeTris: read(edgeTris),
       edgeFlip: read(edgeFlip),
       tieClaim: triClaim,
-    }, { params: wideParams, includes: ["dead", "collapse", "collapseWin", "collapseApply"] }),
+    }, { params: wideParams, includes: ["dead", "collapse", "collapseKey", "collapseWin", "collapseApply"] }),
     scanCompact: program("scanCompact", {
       counts,
       verts: read(verts),
