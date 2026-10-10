@@ -348,7 +348,7 @@ Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h p
 1. Punkty obserwacji zamiast rzutów: środki największych pustych kul (oś przyśrodkowa wolnej przestrzeni) rozglądają się wokół, żeby zobaczyć przerwy między palcami; komórki, których żaden punkt nie widzi, stają się ścianą floodu.
 2. Uchwyty z częściowego wypełniania (rewolwer χ −6 przy progu 0.9): mostki nad szczelinami z tunelami pod spodem. Do zmierzenia, czy tunele są cienkie (wtedy domknąć je naprawą albo progiem otoczenia) czy to rzeczywiste przejścia.
 3. Miejsca zakopane mimo s na podłodze wskazują, gdzie potrzebna jest gęstsza kratka (bloki).
-4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Upraszczanie zostawia pojedyncze igły z Surface Nets (policjant 2, ławka 3): flipy albo kolaps igieł po upraszczaniu .
+4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Dociąganie bez fałd: cel rzutowania wygładzony do skali siatki (zob. Naprawa przecięć i igieł).
 5. Symetria: kanoniczny układ assetu (góra, lewo–prawo, przód–tył) i symetryczne wyniki (uśrednianie z lustrem, remes połowy).
 6. Sprawdzić hipotezę o +0.83 % w `measureMud` na sześcianie obróconym względem kratki.
 7. Po remeshu: test zbieżności Jacobiego z Chebyshevem na gotowym CSR, kontakt z celem, model wzrostu.
