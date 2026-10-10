@@ -6,5 +6,6 @@
   atomicStore(&meshStats.openQuads, 0u);
   atomicStore(&meshStats.overflow, 0u);
   atomicStore(&meshStats.flips, 0u);
+  atomicStore(&meshStats.collapses, 0u);
   meshStats.area = 0.0;
   meshStats.volume = 0.0;

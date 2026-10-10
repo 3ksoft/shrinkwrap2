@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, LIMITS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, COLLAPSE_ROUNDS, LIMITS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -184,6 +184,25 @@ const relaxPasses = (): [string, PassBody][] =>
     ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
   ]);
 
+/** Rundy kolapsu krótkich krawędzi: krawędź → trójkąty, kandydaci, rezerwacja, kolaps, kompaktowanie, CSR. */
+export const collapsePasses = (): [string, PassBody][] =>
+  Array.from({ length: COLLAPSE_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+    ["proposeCollapse", (pass) => pass.run(p.proposeCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["claimCollapse", (pass) => pass.run(p.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["tieCollapse", (pass) => pass.run(p.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["applyCollapse", (pass) => pass.run(p.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["scanCompact", (pass) => pass.run(p.scanCompact, { workgroups: [1, 1, 1] })],
+    ["moveVerts", (pass) => pass.run(p.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["moveEdges", (pass) => pass.run(p.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["moveTris", (pass) => pass.run(p.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
+    ["commitMesh", (pass) => pass.run(p.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["finishCompact", (pass) => pass.run(p.finishCompact, { items: 1 })],
+    ["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })],
+    ...adjacencyPasses(),
+  ]);
+
 /** Rundy flipów: krawędź → trójkąty, kandydaci, flipy, nowa lista sąsiadów. */
 const flipPasses = (): [string, PassBody][] =>
   Array.from({ length: FLIP_ROUNDS }).flatMap((): [string, PassBody][] => [
@@ -195,7 +214,7 @@ const flipPasses = (): [string, PassBody][] =>
     ...adjacencyPasses(),
   ]);
 
-export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false) {
+export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false, collapse = true) {
   const cells = Math.ceil(res / CELL_GROUP);
   const grid = { workgroups: [cells, cells, cells] as [number, number, number] };
   await run(timing, [
@@ -218,6 +237,8 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
     ["countNonManifold", (pass) => pass.run(p.countNonManifold, grid)],
     ["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })],
     ...adjacencyPasses(),
+    // Kolaps krótkich krawędzi z Surface Nets (pary niemal pokrywających się wierzchołków).
+    ...(collapse ? collapsePasses() : []),
     // Dociąganie na offset, rundy więzu cięciw i długości spoczynkowe krawędzi z nowych pozycji. Liczby
     // wierzchołków i krawędzi CPU nie zna: dispatch na limit bufora, wątki ponad licznik wychodzą od razu.
     ...(pull

@@ -41,6 +41,12 @@ watch(relaxOn, (value) => {
   sw?.setRelax(value);
   void rebuildFoil();
 });
+/** Kolaps krótkich krawędzi zaraz po Surface Nets. */
+const collapseOn = ref(true);
+watch(collapseOn, (value) => {
+  sw?.setCollapse(value);
+  void rebuildFoil();
+});
 /** Flipy krawędzi spłaszczonych trójkątów po relaksacji. */
 const flipOn = ref(true);
 watch(flipOn, (value) => {
@@ -350,6 +356,10 @@ onUnmounted(() => {
         <option value="adaptive">adaptive</option>
       </select>
     </label>
+    <label title="collapse edges shorter than 0.1 h right after Surface Nets (nearly coincident vertex pairs)">
+      collapse
+      <input v-model="collapseOn" type="checkbox" />
+    </label>
     <label title="pull foil vertices to this distance from the target">
       pull
       <select v-model="pullOffset">
@@ -386,7 +396,7 @@ onUnmounted(() => {
       <div class="title">foil</div>
       <div class="muted">{{ foil.vertCount }} vertices · {{ foil.triCount }} triangles · χ {{ foil.vertCount - foil.edgeCount + foil.triCount }}</div>
       <div class="muted">area {{ foil.area.toFixed(4) }} · volume {{ foil.volume.toFixed(4) }}</div>
-      <div class="muted">mud repairs {{ foil.repairs }} · h {{ foil.h.toFixed(4) }}</div>
+      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · h {{ foil.h.toFixed(4) }}</div>
       <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
         gap max {{ foil.gap.max.toFixed(2) }} h · mean {{ foil.gap.mean.toFixed(2) }} h (s {{ (foil.skin / foil.h).toFixed(2) }} h)<template v-if="foil.gap.unreached">
           · <span :style="{ color: COLORS.deep }" title="purple in the target gap display">{{ foil.gap.unreached }} target triangles deeper than the band</span></template>

@@ -92,6 +92,7 @@ export const $ = scope({
     openQuads: "au32",
     overflow: "au32",
     flips: "au32",
+    collapses: "au32",
   },
 
   ChordStats: {
@@ -149,6 +150,12 @@ export const $ = scope({
     minVisible: "au32",
     maxVisible: "au32",
     sumVisible: "au32",
+  },
+
+  CompactCounts: {
+    verts: "u32",
+    edges: "u32",
+    tris: "u32",
   },
 
   CheckStats: {

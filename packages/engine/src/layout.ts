@@ -32,6 +32,9 @@ export const PULL_ROUNDS = 4;
 export const RELAX_ROUNDS = 4;
 /** Rundy flipów krawędzi po relaksacji (każda: krawędź → trójkąty, kandydaci, flipy, nowe CSR). */
 export const FLIP_ROUNDS = 3;
+/** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h (ta sama liczba w `includes/collapse.wgsl`), rundy z kompaktowaniem. */
+export const COLLAPSE_EDGE = 0.1;
+export const COLLAPSE_ROUNDS = 3;
 /** Grupa sumy prefiksowej listy sąsiadów; ta sama liczba w `includes/scan.wgsl`. */
 export const SCAN_GROUP = 256;
 /** Domyślna tolerancja płaskości scalania w h (`Params.adaptTolerance`). */
@@ -162,6 +165,16 @@ export const SHADER_NAMES = [
   "proposeFlips",
   "claimFlips",
   "applyFlips",
+  "proposeCollapse",
+  "claimCollapse",
+  "tieCollapse",
+  "applyCollapse",
+  "scanCompact",
+  "moveVerts",
+  "moveEdges",
+  "moveTris",
+  "commitMesh",
+  "finishCompact",
   "pushChords",
   "pushVerts",
   "restEdges",
@@ -186,7 +199,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseFan", "compact"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -226,6 +239,14 @@ export const BUFFER_LABELS = {
   foilCover: "foilCover",
   coverHistogram: "coverHistogram",
   triNeighbors: "triNeighbors",
+  vertClaim: "vertClaim",
+  vertIndex: "vertIndex",
+  edgeIndex: "edgeIndex",
+  triIndex: "triIndex",
+  vertsScratch: "vertsScratch",
+  edgesScratch: "edgesScratch",
+  trisScratch: "trisScratch",
+  compactCounts: "compactCounts",
   binCount: "binCount",
   binTris: "binTris",
   binStart: "binStart",

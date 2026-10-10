@@ -7,6 +7,8 @@ export function defineShrinkwrapFromArtifact() {
     codec: "jit",
     buffers: {
       [BUFFER_LABELS.verts]: { readback: true },
+      [BUFFER_LABELS.tris]: { readback: true },
+      [BUFFER_LABELS.foilCheck]: { readback: true },
       [BUFFER_LABELS.counts]: { readback: true },
       [BUFFER_LABELS.stats]: { readback: true },
       [BUFFER_LABELS.mudStats]: { readback: true },

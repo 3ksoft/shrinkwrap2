@@ -7,3 +7,4 @@
     atomicStore(&triClaim[i], 0u);
     atomicStore(&triLock[i], 0u);
   }
+  if (i < arrayLength(&vertClaim)) { atomicStore(&vertClaim[i], 0u); }

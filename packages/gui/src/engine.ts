@@ -9,6 +9,7 @@ import {
   PULL_OFFSET,
   PULL_ROUNDS,
   RELAX_ROUNDS,
+  COLLAPSE_ROUNDS,
   FLIP_ROUNDS,
   BALANCE_ROUNDS,
   COVER_HIST_BINS,
@@ -58,6 +59,10 @@ export interface FoilStats {
   nonManifoldEdges: number;
   openQuads: number;
   overflow: number;
+  /** Krawędzie krótsze niż COLLAPSE_EDGE · h zapadnięte po Surface Nets. */
+  collapses: number;
+  /** Flipy krawędzi po relaksacji. */
+  flips: number;
   /** Próbki powietrza zamienione w błotko przez naprawę konfiguracji krytycznych. */
   repairs: number;
   /** Skin po podłodze: max(skin, SKIN_FLOOR · h); poniżej błotko przestaje być szczelne. */
@@ -157,6 +162,7 @@ export async function createEngine() {
   let relax = true;
   /** Flipy krawędzi spłaszczonych trójkątów po relaksacji, potem druga relaksacja. */
   let flip = true;
+  let collapse = true;
   /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie proste z rzutów `VIS_VIEWS`. */
   let mudMode: "flood" | "views" = "flood";
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
@@ -308,6 +314,26 @@ export async function createEngine() {
             }
           };
           adjacency();
+          // Kolaps krótkich krawędzi z Surface Nets (pary niemal pokrywających się wierzchołków przy ścianach
+          // błotka): rundy z kompaktowaniem siatki i nowym CSR.
+          if (collapse) {
+            for (let round = 0; round < COLLAPSE_ROUNDS; round++) {
+              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.proposeCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.finishCompact, { items: 1 });
+              pass.run(programs.prepareDispatch, { items: 1 });
+              adjacency();
+            }
+          }
           if (pull) {
             pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             if (relax) relaxation();
@@ -400,6 +426,11 @@ export async function createEngine() {
         params.pullOffset = offset;
         writeParams();
       }
+    },
+
+    /** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h zaraz po Surface Nets od następnego `buildFoil`. */
+    setCollapse(value: boolean): void {
+      collapse = value;
     },
 
     /** Flipy krawędzi po relaksacji od następnego `buildFoil`. */
