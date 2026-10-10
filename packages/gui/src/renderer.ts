@@ -39,8 +39,8 @@ export interface Appearance {
 
 /** Źródło koloru w shaderze: `RenderCamera.colorSource`. */
 const COLOR = { gray: 0, vertex: 1, texture: 2, visibility: 3, gap: 4 } as const;
-/** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza, kryjąca albo w kolorach pokrycia. */
-const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3 } as const;
+/** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza, kryjąca, w kolorach pokrycia albo w teksturze celu. */
+const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3, model: 4 } as const;
 /** `RenderCamera.activeObject`: obiekt, którego dotyczy zaznaczenie. */
 const OBJECT = { target: 0, foil: 1 } as const;
 /** Bajty rekordu `DrawArgs` w `triDraw`. */
@@ -230,7 +230,7 @@ for (var i = 0u; i < ${SHEET_FIT_SUMS}u; i++) { atomicStore(&sheetFitSums[i], 0u
  * Kolor folii z rzutów: każdy rzut daje piksel z wagą cos² kąta między normalną a osią rzutu, razy
  * krycie. Tam, gdzie żaden rzut nie pokrywa folii (boki i tył przy samym froncie), kolor przechodzi
  * w teksturę celu w najbliższym punkcie, przekształconą do barw rzutów (`sheetFit`); model bez
- * tekstury daje szarość.
+ * tekstury daje szarość. Tryb `model` bierze samą teksturę celu w najbliższym punkcie.
  */
 const SHEET_COLOR = /* wgsl */ `
 if (camera.foilSource == ${FOIL.sheet}u) {
@@ -251,6 +251,12 @@ if (camera.foilSource == ${FOIL.sheet}u) {
     let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
     let surface = select(vec3f(0.72, 0.74, 0.78), fitted, camera.appearance == ${COLOR.texture}u && texel.a > 0.0);
     base = mix(surface, sum / max(weight, 1e-6), select(0.0, cover, weight > 0.0));
+    alpha = 1.0;
+}
+if (camera.foilSource == ${FOIL.model}u) {
+    // Sama tekstura celu w najbliższym punkcie, bez arkusza i bez dopasowania barw.
+    let texel = targetTexel(world);
+    base = select(vec3f(0.72, 0.74, 0.78), texel.rgb, camera.appearance == ${COLOR.texture}u && texel.a > 0.0);
     alpha = 1.0;
 }`;
 
@@ -418,8 +424,8 @@ export type ObjectName = "target" | "foil";
 /** Wyświetlanie celu: wygląd modelu, szarość, widoczność z rzutów, odległość do folii (heat) albo ukryty. */
 export const TARGET_DISPLAYS = ["appearance", "gray", "visibility", "gap", "hidden"] as const;
 export type TargetDisplay = (typeof TARGET_DISPLAYS)[number];
-/** Wyświetlanie folii: półprzezroczysta z siatką, kryjąca, w kolorach rzutów arkusza, kontrola (samoprzecięcia, igły), pokrycie (pole celu pod trójkątem / jego pole) albo ukryta. */
-export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "check", "cover", "hidden"] as const;
+/** Wyświetlanie folii: półprzezroczysta z siatką, kryjąca, w kolorach rzutów arkusza, tekstura celu w najbliższym punkcie (bez arkusza), kontrola (samoprzecięcia, igły), pokrycie (pole celu pod trójkątem / jego pole) albo ukryta. */
+export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "model", "check", "cover", "hidden"] as const;
 export type FoilDisplay = (typeof FOIL_DISPLAYS)[number];
 
 /** Stan widoku, który renderer czyta w każdej klatce. */
@@ -854,7 +860,7 @@ export class Renderer {
     const view = this.view;
     const colorSource = { appearance: this.colorSource, gray: COLOR.gray, visibility: COLOR.visibility, gap: COLOR.gap, hidden: COLOR.gray }[view.target];
     // Bez wgranego arkusza tryb sheet rysuje folię jak glass.
-    const foilSource = view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : FOIL.glass;
+    const foilSource = view.foil === "model" ? FOIL.model : view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : FOIL.glass;
     this.camera.write({
       viewProj: camera.viewProj(texture.width / texture.height),
       eye: camera.eye(),

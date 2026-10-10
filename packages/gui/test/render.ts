@@ -221,6 +221,10 @@ function checker(n: number, a: number[], b: number[]) {
     renderer.view.foil = "cover";
     const covered = await frame(3);
     check(covered.mean.join() !== wrapped.mean.join(), `folia w kolorach pokrycia: rgb ${wrapped.mean} → ${covered.mean}`);
+    // Tekstura celu na folii bez arkusza: kryjąca, więc kadr różni się od półprzezroczystej folii.
+    renderer.view.foil = "model";
+    const textured = await frame(3);
+    check(textured.mean.join() !== wrapped.mean.join() && textured.mean.join() !== covered.mean.join(), `folia w teksturze celu: rgb ${wrapped.mean} → ${textured.mean}`);
     renderer.view.foil = "glass";
   }
   {
