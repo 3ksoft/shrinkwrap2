@@ -26,9 +26,10 @@ fn cellCrossings(c: vec3<u32>) -> vec4f {
         let ib = cellIndex(b);
         let da = bitcast<f32>(atomicLoad(&dist[ia])) - skin[ia];
         let db = bitcast<f32>(atomicLoad(&dist[ib])) - skin[ib];
-        // Wypełnienie zakrytego daje ściany z d = s = ∞ (poza pasem): wtedy przecięcie w połowie krawędzi.
-        let finite = abs(da) < 1e30 && abs(db) < 1e30;
-        sum += mix(cellCenter(a), cellCenter(b), select(0.5, clamp(da / (da - db), 0.0, 1.0), finite));
+        // Bez zmiany znaku d − s na krawędzi przecięcie idzie w połowę: wypełnienie zakrytego daje ściany z
+        // d = s = ∞ (poza pasem), a rzeźbienie z rzutów zostawia błotko daleko od celu, z d > s po obu stronach.
+        let root = abs(da) < 1e30 && abs(db) < 1e30 && da * db <= 0.0 && da != db;
+        sum += mix(cellCenter(a), cellCenter(b), select(0.5, clamp(da / (da - db), 0.0, 1.0), root));
         n += 1.0;
     }
     return vec4f(sum, n);

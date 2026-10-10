@@ -1,4 +1,10 @@
 /**
+ * Wierzchołek dalej od celu niż skin + PULL_WALL · h nie leży na powierzchni d = s, tylko na ścianie błotka
+ * wyrzeźbionej z rzutów (zatyczka w poprzek otworu): dociąganie ściągnęłoby ją na ściany otworu.
+ */
+const PULL_WALL: f32 = 1.0;
+
+/**
  * Wierzchołek przy ścianie z naprawy albo z wypełniania zakrytego: któraś z ośmiu komórek wokół ma skin
  * podniesiony ponad podłogę. Takich dociąganie nie rusza: w głąb rowka przebiłyby folię z drugiej strony.
  */

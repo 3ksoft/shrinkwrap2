@@ -168,5 +168,42 @@ for (const shape of [shapes.sphere, shapes.cube, shapes.merged, { name: "tube", 
     }
   }
 }
+console.log("\nczęść 3: długa rura obrócona o 45°, błotko z rzutów (ściany wyrzeźbione w poprzek otworu)");
+{
+  const s = Math.SQRT1_2;
+  const base = tube(0.4, 0.15, 2);
+  const mesh: Mesh = { verts: base.verts.map(([x, y, z]) => [x * s + z * s, y, -x * s + z * s] as Vec3), tris: base.tris };
+  const visible = new Float32Array(mesh.tris.length).fill(1);
+  for (const res of [64, 128]) {
+    for (const pull of [false, true]) {
+      const timing: Timing = new Map();
+      await buildMud(timing, mesh, res, 0.02, { mud: "views" });
+      device.queue.writeBuffer(r.targetVisibility.gpu, 0, visible);
+      await run(timing, [["splatNearest", (pass) => pass.run(p.splatNearest, { workgroups: wideWorkgroups(mesh.tris.length) })]]);
+      await buildSurface(timing, res, 0, pull, pull);
+      const got = await check(timing, res);
+      // Ściany z rzutów leżą daleko od celu, gdzie pole odległości nie wskazuje strony: kierunek na zewnątrz
+      // daje obsadzenie błotka.
+      const ok = got.intersections === 0 && got.flipped === 0 && got.binOverflow === 0;
+      if (!ok) failures++;
+      console.log(`long tube 45°   ${String(res).padStart(4)}  ${pull ? "pull+relax" : "bez dociągania"}  przecięcia ${got.intersections}  odwrócone ${got.flipped}  igły ${got.needles}` + (ok ? "" : "  FAIL"));
+    }
+  }
+}
+console.log("\nczęść 4: icosfera na poziomie skinu wokół sfery, co dziesiąty trójkąt odwrócony");
+for (const res of [64, 128]) {
+  const target = icosphere(0.5, 4);
+  const timing: Timing = new Map();
+  const { h } = await buildMud(timing, target, res, 0.02);
+  const s = Math.max(0.02, 0.6 * h);
+  const shell = icosphere(0.5 + s, 3);
+  const tris = shell.tris.map((t, k) => (k % 10 === 0 ? ([t[0], t[2], t[1]] as [number, number, number]) : t));
+  const want = tris.filter((_, k) => k % 10 === 0).length;
+  await uploadFoil(timing, { verts: shell.verts, tris });
+  const got = await check(timing, res);
+  const ok = got.flipped === want;
+  if (!ok) failures++;
+  console.log(`${String(res).padStart(4)}  odwrócone GPU ${got.flipped}  oczekiwane ${want}` + (ok ? "" : "  FAIL"));
+}
 console.log(failures ? `${failures} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failures ? 1 : 0);

@@ -1,7 +1,8 @@
 export const LIMITS = {
-  MAX_VERTS: 163842,
-  MAX_EDGES: 491520,
-  MAX_TRIS: 327680,
+  // Jednolite Surface Nets przy res 256 na celu wypełniającym kratkę (sześcian): ~365 tys. wierzchołków.
+  MAX_VERTS: 1 << 19,
+  MAX_EDGES: 3 << 19,
+  MAX_TRIS: 1 << 20,
   MAX_ITERATIONS: 256,
   MAX_TARGET_VERTS: 1 << 23,
   MAX_TARGET_TRIS: 1 << 24,
