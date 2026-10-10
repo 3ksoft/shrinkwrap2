@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, COLLAPSE_ROUNDS, LIMITS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, COLLAPSE_ROUNDS, LIMITS, SIMPLIFY_ROUNDS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -191,6 +191,7 @@ export const collapsePasses = (): [string, PassBody][] =>
     ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
     ["proposeCollapse", (pass) => pass.run(p.proposeCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["claimCollapse", (pass) => pass.run(p.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["ringCollapse", (pass) => pass.run(p.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["tieCollapse", (pass) => pass.run(p.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["applyCollapse", (pass) => pass.run(p.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["scanCompact", (pass) => pass.run(p.scanCompact, { workgroups: [1, 1, 1] })],
@@ -214,7 +215,40 @@ const flipPasses = (): [string, PassBody][] =>
     ...adjacencyPasses(),
   ]);
 
-export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false, collapse = true) {
+/**
+ * Upraszczanie QEM: kwadryki z obecnej siatki, potem rundy: krawędź → trójkąty i sąsiedzi trójkątów, koszt i
+ * punkt, kandydaci, rezerwacja, dogrywka, kwadryki po kolapsie, kolaps, kompaktowanie (z kwadrykami i
+ * kierunkami dociągania), CSR.
+ */
+export const simplifyPasses = (): [string, PassBody][] => [
+  ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+  ["initQuadrics", (pass) => pass.run(p.initQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ...Array.from({ length: SIMPLIFY_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+    ["linkTriangles", (pass) => pass.run(p.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["edgeCost", (pass) => pass.run(p.edgeCost, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["proposeSimplify", (pass) => pass.run(p.proposeSimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["claimCollapse", (pass) => pass.run(p.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["ringCollapse", (pass) => pass.run(p.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["tieCollapse", (pass) => pass.run(p.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["mergeQuadrics", (pass) => pass.run(p.mergeQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["applySimplify", (pass) => pass.run(p.applySimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["scanCompact", (pass) => pass.run(p.scanCompact, { workgroups: [1, 1, 1] })],
+    ["moveVerts", (pass) => pass.run(p.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["moveVertData", (pass) => pass.run(p.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["moveEdges", (pass) => pass.run(p.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["moveTris", (pass) => pass.run(p.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
+    ["commitMesh", (pass) => pass.run(p.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["commitVertData", (pass) => pass.run(p.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["finishSimplify", (pass) => pass.run(p.finishSimplify, { items: 1 })],
+    ["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })],
+    ...adjacencyPasses(),
+  ]),
+];
+
+export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false, collapse = true, simplify = false) {
   const cells = Math.ceil(res / CELL_GROUP);
   const grid = { workgroups: [cells, cells, cells] as [number, number, number] };
   await run(timing, [
@@ -239,6 +273,7 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
     ...adjacencyPasses(),
     // Kolaps krótkich krawędzi z Surface Nets (pary niemal pokrywających się wierzchołków).
     ...(collapse ? collapsePasses() : []),
+    ...(simplify && !pull ? simplifyPasses() : []),
     // Dociąganie na offset, rundy więzu cięciw i długości spoczynkowe krawędzi z nowych pozycji. Liczby
     // wierzchołków i krawędzi CPU nie zna: dispatch na limit bufora, wątki ponad licznik wychodzą od razu.
     ...(pull
@@ -247,6 +282,8 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
           // Relaksacja, flipy spłaszczonych trójkątów i druga relaksacja już na nowej topologii.
           ...(relax ? relaxPasses() : []),
           ...(relax && flip ? [...flipPasses(), ...relaxPasses()] : []),
+          // Upraszczanie po ułożeniu folii, przed więzem cięciw (ten pilnuje odstępu nowych, dłuższych cięciw).
+          ...(simplify ? simplifyPasses() : []),
           ...Array.from({ length: PULL_ROUNDS }).flatMap((): [string, PassBody][] => [
             ["pushChords", (pass) => pass.run(p.pushChords, { indirectBuffer: r.triDispatch })],
             ["pushVerts", (pass) => pass.run(p.pushVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],

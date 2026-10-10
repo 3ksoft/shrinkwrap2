@@ -8,3 +8,4 @@
     atomicStore(&triLock[i], 0u);
   }
   if (i < arrayLength(&vertClaim)) { atomicStore(&vertClaim[i], 0u); }
+  if (i < arrayLength(&ringClaim)) { atomicStore(&ringClaim[i], 0u); }

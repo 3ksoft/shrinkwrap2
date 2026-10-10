@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { ADAPT_TOLERANCE, PULL_OFFSET, VIS_HIST_MAX } from "@shrinkwrap/engine";
+import { ADAPT_TOLERANCE, VIS_HIST_MAX } from "@shrinkwrap/engine";
 import { OrbitCamera } from "./camera";
 import Gizmo from "./Gizmo.vue";
 import HelpPanel from "./HelpPanel.vue";
@@ -27,10 +27,10 @@ const RESOLUTIONS = [16, 32, 64, 96, 128, 160, 192, 256];
 /** Najdrobniejsza kratka: siatka adaptacyjna scala ją tam, gdzie powierzchnia jest płaska albo zakryta. */
 const res = ref(256);
 /** Siatka folii: jednolita albo adaptacyjna (grubsza tam, gdzie cel jest mało widoczny). */
-const meshKind = ref<"uniform" | "adaptive">("adaptive");
+const meshKind = ref<"uniform" | "adaptive">("uniform");
 /** Dociąganie folii do celu: odległość w h albo wyłączone (folia na skinie). */
 const PULLS = [0.5, 0.25, 0.1];
-const pullOffset = ref<number | null>(PULL_OFFSET);
+const pullOffset = ref<number | null>(null);
 watch(pullOffset, (value) => {
   sw?.setPull(value);
   void rebuildFoil();
@@ -45,6 +45,12 @@ watch(relaxOn, (value) => {
 const collapseOn = ref(true);
 watch(collapseOn, (value) => {
   sw?.setCollapse(value);
+  void rebuildFoil();
+});
+/** Upraszczanie QEM po ułożeniu folii. */
+const simplifyOn = ref(true);
+watch(simplifyOn, (value) => {
+  sw?.setSimplify(value);
   void rebuildFoil();
 });
 /** Flipy krawędzi spłaszczonych trójkątów po relaksacji. */
@@ -375,7 +381,11 @@ onUnmounted(() => {
       flip
       <input v-model="flipOn" type="checkbox" />
     </label>
-    <label v-if="meshKind === 'adaptive'" title="flatness tolerance of merged cells where the target is hidden; visible parts keep at most 0.5 h">
+    <label title="simplify the laid foil (QEM edge collapses) while it stays within tol of its original surface">
+      simplify
+      <input v-model="simplifyOn" type="checkbox" />
+    </label>
+    <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification where the target is hidden; visible parts keep at most 0.5 h">
       tol
       <select v-model.number="tolerance">
         <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
@@ -396,7 +406,7 @@ onUnmounted(() => {
       <div class="title">foil</div>
       <div class="muted">{{ foil.vertCount }} vertices · {{ foil.triCount }} triangles · χ {{ foil.vertCount - foil.edgeCount + foil.triCount }}</div>
       <div class="muted">area {{ foil.area.toFixed(4) }} · volume {{ foil.volume.toFixed(4) }}</div>
-      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · h {{ foil.h.toFixed(4) }}</div>
+      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · simplified {{ foil.simplified }} · h {{ foil.h.toFixed(4) }}</div>
       <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
         gap max {{ foil.gap.max.toFixed(2) }} h · mean {{ foil.gap.mean.toFixed(2) }} h (s {{ (foil.skin / foil.h).toFixed(2) }} h)<template v-if="foil.gap.unreached">
           · <span :style="{ color: COLORS.deep }" title="purple in the target gap display">{{ foil.gap.unreached }} target triangles deeper than the band</span></template>

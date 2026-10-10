@@ -10,6 +10,7 @@ import {
   PULL_ROUNDS,
   RELAX_ROUNDS,
   COLLAPSE_ROUNDS,
+  SIMPLIFY_ROUNDS,
   FLIP_ROUNDS,
   BALANCE_ROUNDS,
   COVER_HIST_BINS,
@@ -63,6 +64,8 @@ export interface FoilStats {
   collapses: number;
   /** Flipy krawędzi po relaksacji. */
   flips: number;
+  /** Wierzchołki usunięte upraszczaniem QEM. */
+  simplified: number;
   /** Próbki powietrza zamienione w błotko przez naprawę konfiguracji krytycznych. */
   repairs: number;
   /** Skin po podłodze: max(skin, SKIN_FLOOR · h); poniżej błotko przestaje być szczelne. */
@@ -155,14 +158,15 @@ export async function createEngine() {
   /** `targetVisibility` należy do bieżącego celu; bez tego wypełnianie czytałoby id innego modelu. */
   let analyzed = false;
   /** Adaptacyjne Surface Nets: scalanie komórek według widoczności (wymaga analizy celu). */
-  let adaptive = true;
+  let adaptive = false;
   /** Dociąganie folii do celu na `params.pullOffset` (w h); wyłączone zostawia folię na skinie. */
-  let pull = true;
+  let pull = false;
   /** Relaksacja styczna po dociągnięciu: wyrównuje trójkąty po powierzchni offsetu. */
   let relax = true;
   /** Flipy krawędzi spłaszczonych trójkątów po relaksacji, potem druga relaksacja. */
   let flip = true;
   let collapse = true;
+  let simplify = true;
   /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie proste z rzutów `VIS_VIEWS`. */
   let mudMode: "flood" | "views" = "flood";
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
@@ -313,6 +317,35 @@ export async function createEngine() {
               pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             }
           };
+          // Upraszczanie QEM: kwadryki z obecnej siatki, potem rundy kolapsów do punktu najmniejszego kosztu
+          // (koszt ≤ tolerancja² z widoczności), z kontrolą wachlarza i odstępu od celu, kompaktowaniem i CSR.
+          const simplification = () => {
+            pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+            pass.run(programs.initQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            for (let round = 0; round < SIMPLIFY_ROUNDS; round++) {
+              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.edgeCost, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.proposeSimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.mergeQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.applySimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.finishSimplify, { items: 1 });
+              pass.run(programs.prepareDispatch, { items: 1 });
+              adjacency();
+            }
+          };
           adjacency();
           // Kolaps krótkich krawędzi z Surface Nets (pary niemal pokrywających się wierzchołków przy ścianach
           // błotka): rundy z kompaktowaniem siatki i nowym CSR.
@@ -322,6 +355,7 @@ export async function createEngine() {
               pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
               pass.run(programs.proposeCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
               pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
               pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
               pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
               pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
@@ -334,6 +368,7 @@ export async function createEngine() {
               adjacency();
             }
           }
+          if (!pull && simplify) simplification();
           if (pull) {
             pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             if (relax) relaxation();
@@ -350,6 +385,8 @@ export async function createEngine() {
               }
               relaxation();
             }
+            // Upraszczanie po ułożeniu folii, przed więzem cięciw (ten pilnuje odstępu nowych, dłuższych cięciw).
+            if (simplify) simplification();
             for (let round = 0; round < PULL_ROUNDS; round++) {
               pass.run(programs.pushChords, { indirectBuffer: resources.triDispatch });
               pass.run(programs.pushVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
@@ -431,6 +468,11 @@ export async function createEngine() {
     /** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h zaraz po Surface Nets od następnego `buildFoil`. */
     setCollapse(value: boolean): void {
       collapse = value;
+    },
+
+    /** Upraszczanie QEM po ułożeniu folii od następnego `buildFoil`. */
+    setSimplify(value: boolean): void {
+      simplify = value;
     },
 
     /** Flipy krawędzi po relaksacji od następnego `buildFoil`. */

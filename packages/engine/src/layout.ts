@@ -38,6 +38,12 @@ export const FLIP_ROUNDS = 3;
 /** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h (ta sama liczba w `includes/collapse.wgsl`), rundy z kompaktowaniem. */
 export const COLLAPSE_EDGE = 0.1;
 export const COLLAPSE_ROUNDS = 3;
+/**
+ * Rundy upraszczania QEM po dociągnięciu (kolaps do punktu najmniejszego kosztu, gdy koszt ≤ tolerancja²
+ * z widoczności, z kontrolą wachlarza i odstępu od celu); stałe kontroli w `includes/simplify.wgsl`. Zwycięzca
+ * rundy ma całe otoczenie obu końców dla siebie, więc runda zwija najwyżej ok. 3 % wierzchołków.
+ */
+export const SIMPLIFY_ROUNDS = 40;
 /** Grupa sumy prefiksowej listy sąsiadów; ta sama liczba w `includes/scan.wgsl`. */
 export const SCAN_GROUP = 256;
 /** Domyślna tolerancja płaskości scalania w h (`Params.adaptTolerance`). */
@@ -170,6 +176,7 @@ export const SHADER_NAMES = [
   "applyFlips",
   "proposeCollapse",
   "claimCollapse",
+  "ringCollapse",
   "tieCollapse",
   "applyCollapse",
   "scanCompact",
@@ -178,6 +185,14 @@ export const SHADER_NAMES = [
   "moveTris",
   "commitMesh",
   "finishCompact",
+  "initQuadrics",
+  "edgeCost",
+  "proposeSimplify",
+  "mergeQuadrics",
+  "applySimplify",
+  "moveVertData",
+  "commitVertData",
+  "finishSimplify",
   "pushChords",
   "pushVerts",
   "restEdges",
@@ -202,7 +217,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseFan", "compact"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -243,6 +258,7 @@ export const BUFFER_LABELS = {
   coverHistogram: "coverHistogram",
   triNeighbors: "triNeighbors",
   vertClaim: "vertClaim",
+  ringClaim: "ringClaim",
   vertIndex: "vertIndex",
   edgeIndex: "edgeIndex",
   triIndex: "triIndex",
@@ -250,6 +266,10 @@ export const BUFFER_LABELS = {
   edgesScratch: "edgesScratch",
   trisScratch: "trisScratch",
   compactCounts: "compactCounts",
+  quadrics: "quadrics",
+  quadricsScratch: "quadricsScratch",
+  pullDirScratch: "pullDirScratch",
+  edgeTarget: "edgeTarget",
   binCount: "binCount",
   binTris: "binTris",
   binStart: "binStart",

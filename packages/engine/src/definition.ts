@@ -150,6 +150,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const triClaim = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.triClaim, count: LIMITS.MAX_TRIS });
   const triLock = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.triLock, count: LIMITS.MAX_TRIS });
   const vertClaim = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.vertClaim, count: LIMITS.MAX_VERTS });
+  const ringClaim = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.ringClaim, count: LIMITS.MAX_TRIS });
   const vertIndex = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.vertIndex, count: LIMITS.MAX_VERTS });
   const edgeIndex = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.edgeIndex, count: LIMITS.MAX_EDGES });
   const triIndex = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.triIndex, count: LIMITS.MAX_TRIS });
@@ -157,6 +158,10 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const edgesScratch = engine.buffer(engine.type("Edge"), { label: BUFFER_LABELS.edgesScratch, count: LIMITS.MAX_EDGES });
   const trisScratch = engine.buffer(engine.type("Tri"), { label: BUFFER_LABELS.trisScratch, count: LIMITS.MAX_TRIS });
   const compactCounts = engine.buffer(engine.type("CompactCounts"), { label: BUFFER_LABELS.compactCounts });
+  const quadrics = engine.buffer(engine.type("Quadric"), { label: BUFFER_LABELS.quadrics, count: LIMITS.MAX_VERTS });
+  const quadricsScratch = engine.buffer(engine.type("Quadric"), { label: BUFFER_LABELS.quadricsScratch, count: LIMITS.MAX_VERTS });
+  const pullDirScratch = engine.buffer(engine.type("vec4f"), { label: BUFFER_LABELS.pullDirScratch, count: LIMITS.MAX_VERTS });
+  const edgeTarget = engine.buffer(engine.type("vec4f"), { label: BUFFER_LABELS.edgeTarget, count: LIMITS.MAX_EDGES });
   const pullDir = engine.buffer(engine.type("vec4f"), { label: BUFFER_LABELS.pullDir, count: LIMITS.MAX_VERTS });
   const pullPush = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.pullPush, count: LIMITS.MAX_VERTS });
   const cellLevel = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.cellLevel, count: cells });
@@ -389,13 +394,13 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       air: read(air),
       cellLevel,
       blockVis,
-    }, { size: cell, includes: ["grid", "mesh", "octree", "nets"] }),
+    }, { size: cell, includes: ["grid", "mesh", "tolerance", "octree", "nets"] }),
     balanceLeaves: program("balanceLeaves", {
       params: uniform(params),
       adaptPass: dynamic(adaptPass, ADAPT_BYTES),
       air: read(air),
       cellLevel,
-    }, { size: cell, includes: ["grid", "mesh", "octree"] }),
+    }, { size: cell, includes: ["grid", "mesh", "tolerance", "octree"] }),
     buildVertices: program("buildVertices", {
       params: uniform(params),
       dist,
@@ -406,7 +411,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       verts,
       counts,
       meshStats,
-    }, { size: cell, includes: ["grid", "mesh", "octree", "nets", "field"] }),
+    }, { size: cell, includes: ["grid", "mesh", "tolerance", "octree", "nets", "field"] }),
     buildTriangles: program("buildTriangles", {
       params: uniform(params),
       air: read(air),
@@ -417,7 +422,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edges,
       counts,
       meshStats,
-    }, { size: cell, includes: ["grid", "mesh", "octree", "edge"] }),
+    }, { size: cell, includes: ["grid", "mesh", "tolerance", "octree", "edge"] }),
     countNonManifold: program("countNonManifold", {
       params: uniform(params),
       air: read(air),
@@ -464,7 +469,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       air: read(air),
       pullDir,
     }, { params: wideParams, includes: ["geometry", "grid", "pull", "pullStart"] }),
-    clearFlips: program("clearFlips", { edgeTriCount, edgeFlip, triClaim, triLock, vertClaim }, { params: wideParams }),
+    clearFlips: program("clearFlips", { edgeTriCount, edgeFlip, triClaim, triLock, vertClaim, ringClaim }, { params: wideParams }),
     linkEdges: program("linkEdges", {
       counts,
       tris: read(tris),
@@ -484,24 +489,26 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edgeTriCount,
       edgeTris: read(edgeTris),
       edgeFlip,
-    }, { params: wideParams, includes: ["collapse", "collapseFan"] }),
-    claimCollapse: program("claimCollapse", {
-      tris: read(tris),
+    }, { params: wideParams, includes: ["collapse", "collapseKey", "collapseFan"] }),
+    claimCollapse: program("claimCollapse", { edges: read(edges), edgeFlip: read(edgeFlip), vertClaim }, { params: wideParams }),
+    ringCollapse: program("ringCollapse", {
       edges: read(edges),
       adjacency: read(adjacency),
       vertEdges: read(vertEdges),
+      edgeTris: read(edgeTris),
       edgeFlip: read(edgeFlip),
       vertClaim,
-    }, { params: wideParams, includes: ["collapse"] }),
+      ringClaim,
+    }, { params: wideParams }),
     tieCollapse: program("tieCollapse", {
-      tris: read(tris),
       edges: read(edges),
       adjacency: read(adjacency),
       vertEdges: read(vertEdges),
+      edgeTris: read(edgeTris),
       edgeFlip: read(edgeFlip),
-      vertClaim,
+      ringClaim,
       tieClaim: triClaim,
-    }, { params: wideParams, includes: ["collapse"] }),
+    }, { params: wideParams }),
     applyCollapse: program("applyCollapse", {
       verts,
       tris,
@@ -511,7 +518,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edgeTris: read(edgeTris),
       edgeFlip: read(edgeFlip),
       tieClaim: triClaim,
-    }, { params: wideParams, includes: ["dead", "collapse"] }),
+    }, { params: wideParams, includes: ["dead", "collapse", "collapseWin", "collapseApply"] }),
     scanCompact: program("scanCompact", {
       counts,
       verts: read(verts),
@@ -541,6 +548,73 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       compactCounts: read(compactCounts),
     }, { params: wideParams }),
     finishCompact: program("finishCompact", { counts, compactCounts: read(compactCounts), meshStats }),
+    initQuadrics: program("initQuadrics", {
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edgeTris: read(edgeTris),
+      quadrics,
+    }, { params: wideParams }),
+    edgeCost: program("edgeCost", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      edges: read(edges),
+      edgeTriCount,
+      quadrics,
+      nearTri,
+      targetVisibility: read(targetVisibility),
+      edgeTarget,
+    }, { params: wideParams, includes: ["grid", "tolerance", "quadric"] }),
+    proposeSimplify: program("proposeSimplify", {
+      params: uniform(params),
+      verts: read(verts),
+      tris: read(tris),
+      edges: read(edges),
+      triNeighbors: read(triNeighbors),
+      edgeTris: read(edgeTris),
+      edgeTarget: read(edgeTarget),
+      edgeFlip,
+      dist,
+    }, { params: wideParams, includes: ["grid", "flip", "collapseKey", "fan", "clearance", "simplify"] }),
+    mergeQuadrics: program("mergeQuadrics", {
+      verts: read(verts),
+      edges: read(edges),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edgeTris: read(edgeTris),
+      edgeTarget: read(edgeTarget),
+      tieClaim: triClaim,
+      quadrics,
+    }, { params: wideParams, includes: ["collapseWin", "quadric"] }),
+    applySimplify: program("applySimplify", {
+      verts,
+      tris,
+      edges,
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edgeTris: read(edgeTris),
+      edgeTarget: read(edgeTarget),
+      tieClaim: triClaim,
+    }, { params: wideParams, includes: ["dead", "collapse", "collapseWin", "collapseApply"] }),
+    moveVertData: program("moveVertData", {
+      counts,
+      vertIndex: read(vertIndex),
+      quadrics: read(quadrics),
+      quadricsScratch,
+      pullDir: read(pullDir),
+      pullDirScratch,
+    }, { params: wideParams, includes: ["dead"] }),
+    commitVertData: program("commitVertData", {
+      compactCounts: read(compactCounts),
+      quadrics,
+      quadricsScratch: read(quadricsScratch),
+      pullDir,
+      pullDirScratch: read(pullDirScratch),
+    }, { params: wideParams }),
+    finishSimplify: program("finishSimplify", { counts, compactCounts: read(compactCounts), meshStats }),
     proposeFlips: program("proposeFlips", {
       params: uniform(params),
       verts: read(verts),
@@ -747,6 +821,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       triClaim,
       triLock,
       vertClaim,
+      ringClaim,
       vertIndex,
       edgeIndex,
       triIndex,
@@ -754,6 +829,10 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edgesScratch,
       trisScratch,
       compactCounts,
+      quadrics,
+      quadricsScratch,
+      pullDirScratch,
+      edgeTarget,
       cellLevel,
       blockVis,
       wrapStats,

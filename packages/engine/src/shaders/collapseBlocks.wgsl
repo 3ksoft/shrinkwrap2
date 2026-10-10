@@ -3,7 +3,7 @@
   // narożniki grubej komórki nie tworzą konfiguracji krytycznej, a znak w środku każdej krawędzi, ściany
   // i samej kostki jest równy znakowi któregoś z jej narożników, i gdy cel jest mało widoczny albo
   // powierzchnia w kostce jest płaska: wierzchołki drobne odchylają się od płaszczyzny najwyżej o
-  // `blockTolerance(v)` · h (widoczne ciasno, zakryte według `params.adaptTolerance`).
+  // `visibleTolerance(v)` · h (widoczne ciasno, zakryte według `params.adaptTolerance`).
   let level = adaptPass.level;
   let size = 1u << level;
   let half = size >> 1u;
@@ -51,5 +51,5 @@
     if (solid(base + cornerOffset(k) * size) == center) { same = true; }
   }
   if (!same) { return; }
-  if (level > visibilityLevel(v) && blockDeviation(base, size) > blockTolerance(v) * params.h) { return; }
+  if (level > visibilityLevel(v) && blockDeviation(base, size) > visibleTolerance(v) * params.h) { return; }
   cellLevel[rep] |= 1u << level;

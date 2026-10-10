@@ -93,6 +93,14 @@ export const $ = scope({
     overflow: "au32",
     flips: "au32",
     collapses: "au32",
+    simplified: "au32",
+  },
+
+  Quadric: {
+    aa: "vec3f",
+    c: "f32",
+    ab: "vec3f",
+    b: "vec3f",
   },
 
   ChordStats: {
