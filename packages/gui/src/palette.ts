@@ -12,6 +12,11 @@ export const DEEP: Rgb = [0.6, 0.2, 0.75];
 export const GAP_COLOR_H = 4;
 /** Jasność strony poniżej progu: ta sama skala barw, przygaszona. */
 export const BELOW = 0.45;
+/** Kontrola folii; trójkąt z kilkoma wadami ma kolor ostatniej z listy: igła, samoprzecięcie, odwrócony. */
+export const CHECK_OK: Rgb = [0.55, 0.58, 0.62];
+export const NEEDLE: Rgb = [1, 0.6, 0.15];
+export const INTERSECTION: Rgb = [0.95, 0.15, 0.15];
+export const FLIPPED: Rgb = [0.65, 0.25, 0.85];
 
 /** Turbo-podobna: niebieski przy zerze, przez zielony, czerwony przy jedynce. */
 export function heat(t: number): Rgb {
@@ -42,6 +47,15 @@ fn heat(t: f32) -> vec3f {
 fn gapColor(d: f32, s: f32, h: f32) -> vec3f {
     if (d < 0.0) { return ${vec(DEEP)}; }
     return heat((d - s) / (${GAP_COLOR_H} * h));
+}
+
+/** Flagi z foilCheck: 1 samoprzecięcie, 2 igła, 4 odwrócony. */
+fn checkColor(flags: u32) -> vec3f {
+    var c = ${vec(CHECK_OK)};
+    if ((flags & 2u) != 0u) { c = ${vec(NEEDLE)}; }
+    if ((flags & 1u) != 0u) { c = ${vec(INTERSECTION)}; }
+    if ((flags & 4u) != 0u) { c = ${vec(FLIPPED)}; }
+    return c;
 }
 
 fn visibilityColor(v: f32, threshold: f32, maxV: f32) -> vec3f {

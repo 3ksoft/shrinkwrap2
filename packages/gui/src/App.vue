@@ -8,6 +8,7 @@ import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
 import { loadModel, parseModel, type TargetMesh } from "./mesh";
 import { Renderer } from "./renderer";
+import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
 import { registerSheet, type SheetSpec } from "./sheet";
 import { createActions, createUi, DISPLAYS, OBJECTS, POINTER_HINTS, SELECT_MODES } from "./ui";
 
@@ -19,6 +20,8 @@ const modelUrl = ref("");
 const status = ref("starting…");
 const error = ref("");
 const sets = computed(() => [...new Set(models.value.map((m) => m.set))]);
+/** Te same kolory co w mapach `check` i `gap`. */
+const COLORS = { intersection: css(INTERSECTION), flipped: css(FLIPPED), needle: css(NEEDLE), deep: css(DEEP) };
 const RESOLUTIONS = [16, 32, 64, 96, 128, 160, 192, 256];
 /** Najdrobniejsza kratka: siatka adaptacyjna scala ją tam, gdzie powierzchnia jest płaska albo zakryta. */
 const res = ref(256);
@@ -385,10 +388,13 @@ onUnmounted(() => {
       <div class="muted">mud repairs {{ foil.repairs }} · h {{ foil.h.toFixed(4) }}</div>
       <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
         gap max {{ foil.gap.max.toFixed(2) }} h · mean {{ foil.gap.mean.toFixed(2) }} h (s {{ (foil.skin / foil.h).toFixed(2) }} h)<template v-if="foil.gap.unreached">
-          · {{ foil.gap.unreached }} target triangles deeper than the band</template>
+          · <span :style="{ color: COLORS.deep }" title="purple in the target gap display">{{ foil.gap.unreached }} target triangles deeper than the band</span></template>
       </div>
-      <div class="muted" title="pairs of foil triangles that cross each other; needles: quality 4√3·area/Σ edge² below 0.1">
-        self-intersections {{ foil.check.intersections }} · flipped {{ foil.check.flipped }} · needles {{ foil.check.needles }} · short edges {{ foil.check.shortEdges }} · worst quality {{ foil.check.minQuality.toFixed(3) }}
+      <div class="muted">
+        <span :style="{ color: COLORS.intersection }" title="red: pairs of foil triangles without a shared vertex that cross each other">■ self-intersections {{ foil.check.intersections }}</span> ·
+        <span :style="{ color: COLORS.flipped }" title="purple: triangles facing into the target (against the distance field), e.g. chords cutting through it">■ flipped {{ foil.check.flipped }}</span> ·
+        <span :style="{ color: COLORS.needle }" title="orange: quality 4√3·area/Σ edge² below 0.1">■ needles {{ foil.check.needles }}</span> ·
+        <span title="triangles with an edge shorter than 0.05 h (not colored, mostly needles too)">short edges {{ foil.check.shortEdges }}</span> · worst quality {{ foil.check.minQuality.toFixed(3) }}
       </div>
       <div v-if="foilIssues" class="error">{{ foilIssues }}</div>
     </template>

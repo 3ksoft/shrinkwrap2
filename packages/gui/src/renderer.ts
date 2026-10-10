@@ -402,11 +402,7 @@ const FOIL_CHECK_FRAGMENT = /* wgsl */ `
 let normal = normalize(cross(dpdx(world), dpdy(world)));
 let toEye = normalize(camera.eye - world);
 ${WIRE}
-var base = vec3f(0.55, 0.58, 0.62);
-if ((flags.x & 2u) != 0u) { base = vec3f(1.0, 0.6, 0.15); }
-if ((flags.x & 1u) != 0u) { base = vec3f(0.95, 0.15, 0.15); }
-if ((flags.x & 4u) != 0u) { base = vec3f(0.65, 0.25, 0.85); }
-var shaded = base * (0.45 + 0.55 * abs(dot(normal, toEye)));
+var shaded = checkColor(flags.x) * (0.45 + 0.55 * abs(dot(normal, toEye)));
 shaded = mix(shaded, vec3f(0.16, 0.17, 0.2), 0.45 * wire);
 if (camera.activeObject == ${OBJECT.foil}u) { shaded = highlight(shaded, ids, bary, fw); }
 out.color = vec4f(shaded, 1.0);`;
@@ -722,7 +718,7 @@ export class Renderer {
     });
     const foilCheckProgram = engine.render({
       label: "foilCheck",
-      includes: [HIGHLIGHT],
+      includes: [PALETTE_WGSL, HIGHLIGHT],
       resources: {
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
