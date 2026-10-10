@@ -281,13 +281,13 @@ export async function createEngine() {
           pass.run(programs.seedAdapt, grid);
           if (adaptive && analyzed) {
             for (let level = 1; level <= ADAPT_LEVELS; level++) {
-              const blocks = Math.ceil(Math.floor((res - 1) / 2 ** level) / CELL_GROUP);
+              const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
               pass.run(programs.collapseBlocks, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
             }
             // Wyrównanie 2:1: sąsiednie liście różnią się najwyżej o poziom, inaczej trójkąty na styku się zawijały.
             for (let round = 0; round < BALANCE_ROUNDS; round++) {
               for (let level = ADAPT_LEVELS; level >= 2; level--) {
-                const blocks = Math.ceil(Math.floor((res - 1) / 2 ** level) / CELL_GROUP);
+                const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
                 pass.run(programs.balanceLeaves, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
               }
             }

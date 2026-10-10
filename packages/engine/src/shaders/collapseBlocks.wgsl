@@ -3,16 +3,20 @@
   // narożniki grubej komórki nie tworzą konfiguracji krytycznej, a znak w środku każdej krawędzi, ściany
   // i samej kostki jest równy znakowi któregoś z jej narożników, i gdy cel jest mało widoczny albo
   // powierzchnia w kostce jest płaska: wierzchołki drobne odchylają się od płaszczyzny najwyżej o
-  // `params.adaptTolerance` · h.
+  // `blockTolerance(v)` · h (widoczne ciasno, zakryte według `params.adaptTolerance`).
   let level = adaptPass.level;
   let size = 1u << level;
   let half = size >> 1u;
   let base = gid * size;
-  if (any(base + vec3<u32>(size) > vec3<u32>(params.res - 1u))) { return; }
+  // Kostka może wystawać za kratkę (próbki poza nią to powietrze), żeby powierzchnia przy górnym brzegu
+  // scalała się jak przy dolnym; dzieci w całości poza kratką nie mają powierzchni i się nie liczą.
+  if (any(base >= vec3<u32>(params.res - 1u))) { return; }
   let rep = cellIndex(base);
   var v = -1.0;
   for (var k = 0u; k < 8u; k++) {
-    let child = cellIndex(base + cornerOffset(k) * half);
+    let corner = base + cornerOffset(k) * half;
+    if (any(corner >= vec3<u32>(params.res - 1u))) { continue; }
+    let child = cellIndex(corner);
     if (level > 1u && (cellLevel[child] & (1u << (level - 1u))) == 0u) { return; }
     v = max(v, blockVis[child]);
   }
@@ -47,5 +51,5 @@
     if (solid(base + cornerOffset(k) * size) == center) { same = true; }
   }
   if (!same) { return; }
-  if (level > visibilityLevel(v) && blockDeviation(base, size) > params.adaptTolerance * params.h) { return; }
+  if (level > visibilityLevel(v) && blockDeviation(base, size) > blockTolerance(v) * params.h) { return; }
   cellLevel[rep] |= 1u << level;

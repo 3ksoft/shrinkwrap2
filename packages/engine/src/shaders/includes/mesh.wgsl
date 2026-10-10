@@ -1,4 +1,6 @@
+/** Próbka c jest błotkiem; poza kratką jest powietrze (kostki drzewa przy górnym brzegu wystają za nią). */
 fn solid(c: vec3<u32>) -> bool {
+    if (any(c >= vec3<u32>(params.res))) { return false; }
     return air[cellIndex(c)] == 0u;
 }
 

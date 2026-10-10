@@ -221,14 +221,14 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
     ["clearMesh", (pass) => pass.run(p.clearMesh, { items: 1 })],
     ["seedAdapt", (pass) => pass.run(p.seedAdapt, grid)],
     ...Array.from({ length: levels }, (_, k): [string, PassBody] => {
-      const blocks = Math.ceil(Math.floor((res - 1) / 2 ** (k + 1)) / CELL_GROUP);
+      const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** (k + 1)) / CELL_GROUP);
       return ["collapseBlocks", (pass) => pass.run(p.collapseBlocks, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: k * UNIFORM_STRIDE } })];
     }),
     // Wyrównanie 2:1: rundy po poziomach od najgrubszego do 2.
     ...(levels > 1 ? Array.from({ length: BALANCE_ROUNDS }) : []).flatMap(() =>
       Array.from({ length: levels - 1 }, (_, i): [string, PassBody] => {
         const level = levels - i;
-        const blocks = Math.ceil(Math.floor((res - 1) / 2 ** level) / CELL_GROUP);
+        const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
         return ["balanceLeaves", (pass) => pass.run(p.balanceLeaves, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } })];
       }),
     ),

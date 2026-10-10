@@ -10,7 +10,13 @@
 // wierzchołków mniej, a odległość od celu do folii (`measureGap`, od strony celu) rośnie najwyżej o
 // tolerancję: wierzchołki drobne w liściu odchylają się od jego płaszczyzny najwyżej o nią, a wierzchołek
 // liścia leży na d = s. Pole i objętość względem siatki jednolitej to pomiar zgrubienia.
-import { ADAPT_LEVELS, CELL_GROUP, wideWorkgroups } from "../src/layout";
+// Część 3, tolerancja zależna od widoczności: przy v ≥ ADAPT_FULL_VISIBILITY najwyżej ADAPT_TOLERANCE_VISIBLE,
+// więc widoczny sześcian i sfera przy tolerancji 16 h dają dokładnie tę samą siatkę co przy 0.5 h; przy
+// v = 0.25 tolerancja to średnia (8.25 h), więc siatka rzadsza niż przy 0.5 h.
+// Część 4, brzeg kratki: sześcian w środku kratki, zakryty (najgrubsze kostki): na ścianach ±X, ±Y, ±Z tyle
+// samo wierzchołków. Kostki przy górnym brzegu wystają za kratkę (próbki poza nią to powietrze); bez tego
+// ściany przy górnym brzegu nie scalały się ponad kostki 4.
+import { ADAPT_FULL_VISIBILITY, ADAPT_LEVELS, CELL_GROUP, wideWorkgroups } from "../src/layout";
 import { buildMud, buildSurface, device, median, p, r, run, SAMPLES, shapes, tube, type Mesh, type Timing } from "./common";
 
 interface Surface {
@@ -95,6 +101,33 @@ for (const { name, mesh, v, tolerance, ratio, expect } of cases) {
         `${da.toFixed(2).padStart(8)} ${dv.toFixed(2).padStart(6)} ${uniform.gap.toFixed(2).padStart(6)} ${s.gap.toFixed(2).padStart(5)}` + (ok ? "" : "  FAIL"),
     );
   }
+}
+console.log("\nczęść 3: tolerancja zależna od widoczności (16 h wobec 0.5 h)");
+for (const [name, mesh] of [["sphere", shapes.sphere.mesh()], ["cube", shapes.cube.mesh()]] as const) {
+  for (const v of [1, 0.25]) {
+    const visibility = pattern(mesh, () => v);
+    const tight = await surface(mesh, 128, SKIN, visibility, ADAPT_LEVELS, TOLERANCE);
+    const loose = await surface(mesh, 128, SKIN, visibility, ADAPT_LEVELS, 16);
+    const ok = v >= ADAPT_FULL_VISIBILITY
+      ? loose.vertCount === tight.vertCount && loose.triCount === tight.triCount
+      : loose.vertCount < tight.vertCount && 2 * loose.edgeCount === 3 * loose.triCount && loose.vertCount - loose.edgeCount + loose.triCount === 2;
+    if (!ok) failures++;
+    console.log(`${name.padEnd(7)} v ${v.toFixed(2)}  V 0.5 h ${tight.vertCount}  V 16 h ${loose.vertCount}  ${v >= ADAPT_FULL_VISIBILITY ? "równe" : "mniej"}` + (ok ? "" : "  FAIL"));
+  }
+}
+
+console.log("\nczęść 4: wierzchołki na ścianach sześcianu zakrytego (+ / −)");
+for (const res of [64, 96, 128]) {
+  const mesh = shapes.cube.mesh();
+  await surface(mesh, res, SKIN, pattern(mesh, () => 0), ADAPT_LEVELS, 0);
+  const counts = (await r.counts.readback({ dropIfBusy: false })) as { vertCount: number };
+  const verts = ((await r.verts.readback({ dropIfBusy: false, count: counts.vertCount })) as { pos: number[] }[]).map((x) => x.pos);
+  const sides = [0, 1, 2].map((k) => [verts.filter((p) => p[k]! > 0.45).length, verts.filter((p) => p[k]! < -0.45).length]);
+  // Kostki wyrównane od zera: ściany ± leżą w innym miejscu swojej kostki, więc przy res 64 różnią się o kilka
+  // wierzchołków; bez kostek wystających za kratkę strona przy górnym brzegu miała 2.8–4 razy więcej.
+  const ok = sides.every(([plus, minus]) => Math.abs(plus! - minus!) <= 0.25 * Math.max(plus!, minus!));
+  if (!ok) failures++;
+  console.log(`${String(res).padStart(4)}  X ${sides[0]!.join(" / ")}  Y ${sides[1]!.join(" / ")}  Z ${sides[2]!.join(" / ")}` + (ok ? "" : "  FAIL"));
 }
 console.log(failures ? `${failures} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failures ? 1 : 0);

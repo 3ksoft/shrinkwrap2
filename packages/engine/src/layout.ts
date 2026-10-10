@@ -16,12 +16,14 @@ export const ADAPT_BYTES = 4;
 export const CARVE_BYTES = 4;
 /**
  * Adaptacyjne Surface Nets: komórki dualne scalają się w kostki 2^l (l = 1…ADAPT_LEVELS), gdy
- * topologia na to pozwala, a powierzchnia w kostce jest płaska (`Params.adaptTolerance`) albo cel
- * mało widoczny (przy v ≥ ADAPT_FULL_VISIBILITY widoczność nie pozwala, przy v = 0 pozwala na
- * najgrubszy poziom). Te same liczby w `includes/octree.wgsl`.
+ * topologia na to pozwala, a powierzchnia w kostce jest płaska albo cel mało widoczny (przy
+ * v ≥ ADAPT_FULL_VISIBILITY widoczność nie pozwala, przy v = 0 pozwala na najgrubszy poziom). Płaskość mierzy
+ * tolerancja zależna od widoczności: `Params.adaptTolerance` przy v = 0 i bez pomiaru, najwyżej
+ * ADAPT_TOLERANCE_VISIBLE przy v ≥ ADAPT_FULL_VISIBILITY, pomiędzy liniowo. Te same liczby w `includes/octree.wgsl`.
  */
 export const ADAPT_LEVELS = 4;
 export const ADAPT_FULL_VISIBILITY = 0.5;
+export const ADAPT_TOLERANCE_VISIBLE = 0.5;
 /** Rundy wyrównania 2:1 (każda: poziomy od najgrubszego do 2). */
 export const BALANCE_ROUNDS = 3;
 /** Domyślna odległość dociągniętej folii od celu w h (`Params.pullOffset`). */

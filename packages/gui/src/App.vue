@@ -375,7 +375,7 @@ onUnmounted(() => {
       flip
       <input v-model="flipOn" type="checkbox" />
     </label>
-    <label v-if="meshKind === 'adaptive'" title="flatness tolerance of merged cells">
+    <label v-if="meshKind === 'adaptive'" title="flatness tolerance of merged cells where the target is hidden; visible parts keep at most 0.5 h">
       tol
       <select v-model.number="tolerance">
         <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>

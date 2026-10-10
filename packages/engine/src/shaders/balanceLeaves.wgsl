@@ -7,7 +7,7 @@
   let level = adaptPass.level;
   let size = 1u << level;
   let base = gid * size;
-  if (any(base + vec3<u32>(size) > vec3<u32>(params.res - 1u))) { return; }
+  if (any(base >= vec3<u32>(params.res - 1u))) { return; }
   let rep = cellIndex(base);
   if ((cellLevel[rep] & (1u << level)) == 0u || leafLevel(base) != level) { return; }
   let lo = vec3<i32>(base);
@@ -16,10 +16,12 @@
   for (var n = 0u; n < 27u; n++) {
     let dir = vec3<i32>(i32(n % 3u), i32((n / 3u) % 3u), i32(n / 9u)) - vec3<i32>(1);
     if (all(dir == vec3<i32>(0))) { continue; }
-    // Komórki sąsiada w tym kierunku: warstwa przed kostką (−1), za nią (+1) albo cała jej szerokość (0).
-    let start = select(select(lo, hi, dir > vec3<i32>(0)), lo - vec3<i32>(1), dir < vec3<i32>(0));
-    let stop = select(select(hi, hi + vec3<i32>(1), dir > vec3<i32>(0)), lo, dir < vec3<i32>(0));
-    if (any(start < vec3<i32>(0)) || any(stop > vec3<i32>(cells))) { continue; }
+    // Komórki sąsiada w tym kierunku: warstwa przed kostką (−1), za nią (+1) albo cała jej szerokość (0),
+    // przycięte do kratki (kostka przy górnym brzegu wystaje za nią).
+    let after = dir > vec3<i32>(0);
+    let before = dir < vec3<i32>(0);
+    let start = max(select(select(lo, hi, after), lo - vec3<i32>(1), before), vec3<i32>(0));
+    let stop = min(select(select(hi, hi + vec3<i32>(1), after), lo, before), vec3<i32>(cells));
     for (var z = start.z; z < stop.z; z++) {
       for (var y = start.y; y < stop.y; y++) {
         for (var x = start.x; x < stop.x; x++) {
