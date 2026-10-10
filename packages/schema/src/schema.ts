@@ -158,6 +158,7 @@ export const $ = scope({
     minQuality: "au32",
     flipped: "au32",
     adjacencyErrors: "au32",
+    shortEdges: "au32",
   },
 
   GapStats: {

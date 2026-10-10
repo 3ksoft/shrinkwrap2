@@ -65,7 +65,7 @@ export interface FoilStats {
   /** Odległość od celu do folii od strony celu, w h: maksimum, średnia ważona polem, trójkąty celu głębiej niż pas. */
   gap: { max: number; mean: number; unreached: number };
   /** Kontrola siatki: pary trójkątów, które się przecinają, igły, najgorsza jakość, przepełnione kubełki. */
-  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number };
+  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number; shortEdges: number };
 }
 
 type ParamsRecord = {

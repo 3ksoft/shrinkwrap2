@@ -4,6 +4,8 @@
 const CHECK_BIN: u32 = 4u;
 /** Igła: jakość trójkąta poniżej progu. */
 const NEEDLE_QUALITY: f32 = 0.1;
+/** Krótka krawędź: poniżej tej długości w h (trójkąt prawie punktowy w jednym narożniku). */
+const SHORT_EDGE: f32 = 0.05;
 
 fn binRes() -> u32 {
     return (params.res + CHECK_BIN - 1u) / CHECK_BIN;

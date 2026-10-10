@@ -87,6 +87,7 @@ export const CHECK_BIN = 4;
 /** Wpisy wspólnej tablicy list kubełków: trójkąt trafia średnio do kilku kubełków. */
 export const CHECK_BIN_ENTRIES = 8 * LIMITS.MAX_TRIS;
 export const NEEDLE_QUALITY = 0.1;
+export const SHORT_EDGE = 0.05;
 export const CHECK_BINS = Math.ceil(LIMITS.MAX_GRID_RES / CHECK_BIN) ** 3;
 export const GAP_HIST_MAX = 8;
 /** Pole trójkąta w histogramie jako u32: pole · 2^24 (cel mieści się w [-1, 1]³). */

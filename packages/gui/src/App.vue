@@ -388,7 +388,7 @@ onUnmounted(() => {
           · {{ foil.gap.unreached }} target triangles deeper than the band</template>
       </div>
       <div class="muted" title="pairs of foil triangles that cross each other; needles: quality 4√3·area/Σ edge² below 0.1">
-        self-intersections {{ foil.check.intersections }} · flipped {{ foil.check.flipped }} · needles {{ foil.check.needles }} · worst quality {{ foil.check.minQuality.toFixed(3) }}
+        self-intersections {{ foil.check.intersections }} · flipped {{ foil.check.flipped }} · needles {{ foil.check.needles }} · short edges {{ foil.check.shortEdges }} · worst quality {{ foil.check.minQuality.toFixed(3) }}
       </div>
       <div v-if="foilIssues" class="error">{{ foilIssues }}</div>
     </template>

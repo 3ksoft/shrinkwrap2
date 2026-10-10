@@ -8,4 +8,5 @@
     atomicStore(&checkStats.minQuality, 0x7f800000u);
     atomicStore(&checkStats.flipped, 0u);
     atomicStore(&checkStats.adjacencyErrors, 0u);
+    atomicStore(&checkStats.shortEdges, 0u);
   }
