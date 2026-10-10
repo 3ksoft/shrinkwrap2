@@ -312,6 +312,7 @@ export async function createEngine() {
               for (let round = 0; round < FLIP_ROUNDS; round++) {
                 pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
                 pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+                pass.run(programs.proposeFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
                 pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
                 pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
                 adjacency();

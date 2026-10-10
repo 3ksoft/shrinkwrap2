@@ -150,6 +150,7 @@ export const SHADER_NAMES = [
   "commitRelax",
   "clearFlips",
   "linkEdges",
+  "proposeFlips",
   "claimFlips",
   "applyFlips",
   "pushChords",

@@ -5,6 +5,11 @@ const FLIP_GAIN: f32 = 0.05;
 const FLIP_FLAT: f32 = 0.866;
 /** Trójkąt o jakości poniżej tego progu jest zdegenerowany: jego normalna nic nie znaczy. */
 const FLIP_DEGENERATE: f32 = 0.05;
+/**
+ * Największa odległość między przekątną a–b i c–d w h: o tyle flip przesuwa powierzchnię, więc nie przetnie
+ * celu pod folią ani drugiej strony cienkiej ścianki. Dotyczy też trójkątów zdegenerowanych.
+ */
+const FLIP_SAG: f32 = 0.02;
 
 /**
  * Wierzchołek trójkąta (wierzchołki t, w kolejności nawinięcia) poza krawędzią (a, b) i czy trójkąt idzie

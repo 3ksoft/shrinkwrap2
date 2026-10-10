@@ -462,12 +462,21 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edgeTriCount,
       edgeTris,
     }),
-    claimFlips: program("claimFlips", {
+    proposeFlips: program("proposeFlips", {
+      params: uniform(params),
       verts: read(verts),
       tris: read(tris),
       edges: read(edges),
       adjacency: read(adjacency),
       edgeTriCount,
+      edgeTris: read(edgeTris),
+      edgeFlip,
+    }, { params: wideParams, includes: ["flip"] }),
+    claimFlips: program("claimFlips", {
+      tris: read(tris),
+      edges: read(edges),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
       edgeTris: read(edgeTris),
       edgeFlip,
       triClaim,

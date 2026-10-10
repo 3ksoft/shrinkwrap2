@@ -189,6 +189,7 @@ const flipPasses = (): [string, PassBody][] =>
   Array.from({ length: FLIP_ROUNDS }).flatMap((): [string, PassBody][] => [
     ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+    ["proposeFlips", (pass) => pass.run(p.proposeFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["claimFlips", (pass) => pass.run(p.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ["applyFlips", (pass) => pass.run(p.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
     ...adjacencyPasses(),
