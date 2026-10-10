@@ -11,6 +11,7 @@ import {
   RELAX_ROUNDS,
   COLLAPSE_ROUNDS,
   SIMPLIFY_ROUNDS,
+  REPAIR_ROUNDS,
   FLIP_ROUNDS,
   BALANCE_ROUNDS,
   COVER_HIST_BINS,
@@ -66,6 +67,8 @@ export interface FoilStats {
   flips: number;
   /** Wierzchołki usunięte upraszczaniem QEM. */
   simplified: number;
+  /** Wierzchołki usunięte naprawą przecięć i odwróconych. */
+  repaired: number;
   /** Próbki powietrza zamienione w błotko przez naprawę konfiguracji krytycznych. */
   repairs: number;
   /** Skin po podłodze: max(skin, SKIN_FLOOR · h); poniżej błotko przestaje być szczelne. */
@@ -167,6 +170,7 @@ export async function createEngine() {
   let flip = true;
   let collapse = true;
   let simplify = true;
+  let repair = true;
   /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie proste z rzutów `VIS_VIEWS`. */
   let mudMode: "flood" | "views" = "flood";
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
@@ -393,6 +397,37 @@ export async function createEngine() {
             }
             pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
           }
+          // Naprawa: kontrola folii, potem kolaps krawędzi trójkątów przecinających się albo odwróconych (lokalna
+          // decymacja), z kompaktowaniem i nowym CSR.
+          if (repair) {
+            const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
+            for (let round = 0; round < REPAIR_ROUNDS; round++) {
+              pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
+              pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.countBins, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.scanBins, { workgroups: [1, 1, 1] });
+              pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
+              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.markRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.proposeRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.finishRepair, { items: 1 });
+              pass.run(programs.prepareDispatch, { items: 1 });
+              adjacency();
+            }
+          }
         });
         encoder.compute({ label: "measureFoil" }, (pass) => {
           pass.run(programs.measureMesh, { indirectBuffer: resources.triDispatch });
@@ -468,6 +503,11 @@ export async function createEngine() {
     /** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h zaraz po Surface Nets od następnego `buildFoil`. */
     setCollapse(value: boolean): void {
       collapse = value;
+    },
+
+    /** Naprawa przecięć i odwróconych kolapsem krawędzi od następnego `buildFoil`. */
+    setRepair(value: boolean): void {
+      repair = value;
     },
 
     /** Upraszczanie QEM po ułożeniu folii od następnego `buildFoil`. */

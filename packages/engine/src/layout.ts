@@ -44,6 +44,11 @@ export const COLLAPSE_ROUNDS = 3;
  * rundy ma całe otoczenie obu końców dla siebie, więc runda zwija najwyżej ok. 3 % wierzchołków.
  */
 export const SIMPLIFY_ROUNDS = 40;
+/**
+ * Rundy naprawy na końcu budowy: kontrola folii, kolaps krawędzi trójkątów przecinających się albo odwróconych
+ * (do środka, z warunkiem łącza i bez trójkątów zdegenerowanych); stałe w `includes/repairFan.wgsl`.
+ */
+export const REPAIR_ROUNDS = 3;
 /** Grupa sumy prefiksowej listy sąsiadów; ta sama liczba w `includes/scan.wgsl`. */
 export const SCAN_GROUP = 256;
 /** Domyślna tolerancja płaskości scalania w h (`Params.adaptTolerance`). */
@@ -193,6 +198,9 @@ export const SHADER_NAMES = [
   "moveVertData",
   "commitVertData",
   "finishSimplify",
+  "markRepair",
+  "proposeRepair",
+  "finishRepair",
   "pushChords",
   "pushVerts",
   "restEdges",
@@ -217,7 +225,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {

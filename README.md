@@ -270,6 +270,12 @@ Test (`test/simplify.ts`, ścieżka z dociąganiem, relaksacją i flipami, res 6
 
 Modele przy 256 (rzuty, tol 0.5 h), bez dociągania: policjant 70 232 → 9 147, czajniczek 111 737 → 8 859, sześcian 374 978 → 29 671, ławka 88 801 → 13 423, wszędzie 0 przebić i 0 odwróconych. Z dociąganiem 0.25 h mniej uproszczeń i ławka 4 przebicia, 21 odwróconych, więc GUI ma domyślnie siatkę jednolitą z upraszczaniem i bez dociągania.
 
+## Naprawa przecięć (lokalna decymacja)
+
+Przecięcia i trójkąty odwrócone, które zostają po dociąganiu, są małe i lokalne (kilka trójkątów). Zamiast zmieniać dociąganie (po polu odległości i etapami ze średnią z sąsiadami i bezpiecznikiem zagięć próbowane: każdy wariant poprawiał jeden model i psuł inny), na końcu budowy idą `REPAIR_ROUNDS` = 3 rundy: pełna kontrola folii (`measureQuality`, `intersectFoil`), `markRepair` (krawędzie trójkątów z flagą 1 albo 4 w `foilCheck`), `proposeRepair` (kolaps do środka krawędzi najwyżej `REPAIR_EDGE` = 16 h, krótsze pierwsze; warunek łącza i stopnie jak przy kolapsie; orientacji wachlarza nie porównujemy, bo jest zagięty, tylko nowe trójkąty nie mogą być zdegenerowane), ta sama rezerwacja, `applyCollapse`, kompaktowanie, `finishRepair` (`meshStats.repaired`), CSR.
+
+Test (`test/check.ts`, część 5): icosfera na poziomie skinu z wierzchołkiem przesuniętym za sąsiada (4 przecięcia na CPU): po naprawie 0 przecięć, 0 odwróconych, χ = 2, zwinięty 1 wierzchołek. Modele przy 256 z dociąganiem 0.25 h (z upraszczaniem): ławka 4 przecięcia / 21 odwróconych → 0 / 0 (20 wierzchołków), agent 4 / 2 → 0 / 0 (4), policjant 0 / 1 → 0 / 0 (3); bez dociągania nie ma czego naprawiać.
+
 ## Kontrola siatki folii
 
 Niezmienniki siatki, które mają pilnować każdej operacji na niej (`clearCheck`, `measureQuality`, `binFoil`, `intersectFoil`, `CheckStats`, flagi w `foilCheck`):
@@ -340,7 +346,7 @@ Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h p
 1. Punkty obserwacji zamiast rzutów: środki największych pustych kul (oś przyśrodkowa wolnej przestrzeni) rozglądają się wokół, żeby zobaczyć przerwy między palcami; komórki, których żaden punkt nie widzi, stają się ścianą floodu.
 2. Uchwyty z częściowego wypełniania (rewolwer χ −6 przy progu 0.9): mostki nad szczelinami z tunelami pod spodem. Do zmierzenia, czy tunele są cienkie (wtedy domknąć je naprawą albo progiem otoczenia) czy to rzeczywiste przejścia.
 3. Miejsca zakopane mimo s na podłodze wskazują, gdzie potrzebna jest gęstsza kratka (bloki).
-4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Upraszczanie zostawia pojedyncze igły z Surface Nets (policjant 2, ławka 3): flipy albo kolaps igieł po upraszczaniu. Przy dociąganiu przebicia i odwrócone na ławce.
+4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Upraszczanie zostawia pojedyncze igły z Surface Nets (policjant 2, ławka 3): flipy albo kolaps igieł po upraszczaniu (naprawa obejmuje dziś tylko przecięcia i odwrócone).
 5. Symetria: kanoniczny układ assetu (góra, lewo–prawo, przód–tył) i symetryczne wyniki (uśrednianie z lustrem, remes połowy).
 6. Sprawdzić hipotezę o +0.83 % w `measureMud` na sześcianie obróconym względem kratki.
 7. Po remeshu: test zbieżności Jacobiego z Chebyshevem na gotowym CSR, kontakt z celem, model wzrostu.

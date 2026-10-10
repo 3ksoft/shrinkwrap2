@@ -8,7 +8,7 @@
 // Część 2: folie z Surface Nets: jednolite bez dociągania i adaptacyjne (płaskość 0.5 h) na ścieżce domyślnej
 // GUI, z dociąganiem i relaksacją: bez samoprzecięć i bez trójkątów odwróconych względem pola (zakładek).
 import { ADAPT_LEVELS, CELL_GROUP, CHECK_BIN, NEEDLE_QUALITY, wideWorkgroups } from "../src/layout";
-import { buildMud, buildSurface, device, icosphere, p, r, run, shapes, tube, uploadFoil, type Mesh, type Timing, type Vec3 } from "./common";
+import { buildMud, buildSurface, device, icosphere, p, r, repairPasses, run, shapes, tube, uploadFoil, type Mesh, type Timing, type Vec3 } from "./common";
 
 interface Check {
   intersections: number;
@@ -204,6 +204,31 @@ for (const res of [64, 128]) {
   const ok = got.flipped === want;
   if (!ok) failures++;
   console.log(`${String(res).padStart(4)}  odwrócone GPU ${got.flipped}  oczekiwane ${want}` + (ok ? "" : "  FAIL"));
+}
+console.log("\nczęść 5: naprawa lokalnego zagięcia (wierzchołek icosfery przesunięty za sąsiada)");
+for (const res of [64, 128]) {
+  const target = icosphere(0.5, 4);
+  const timing: Timing = new Map();
+  const { h } = await buildMud(timing, target, res, 0.02);
+  const shell = 0.5 + Math.max(0.02, 0.6 * h);
+  const base = icosphere(shell, 3);
+  const neighbour = base.tris.find((t) => t.includes(0))!.find((k) => k !== 0)!;
+  const v = base.verts[0]!;
+  const n = base.verts[neighbour]!;
+  const moved = [0, 1, 2].map((k) => v[k]! + 1.6 * (n[k]! - v[k]!));
+  const scale = shell / Math.hypot(...moved);
+  const mesh: Mesh = { verts: base.verts.map((x, k) => (k === 0 ? (moved.map((c) => c * scale) as Vec3) : x)), tris: base.tris };
+  const before = expected(mesh).intersections;
+  await run(timing, [["clearMesh", (pass) => pass.run(p.clearMesh, { items: 1 })]]);
+  await uploadFoil(timing, mesh);
+  await run(timing, repairPasses(res));
+  const got = await check(timing, res);
+  const counts = (await r.counts.readback({ dropIfBusy: false })) as { vertCount: number; edgeCount: number; triCount: number };
+  const repaired = ((await r.meshStats.readback({ dropIfBusy: false })) as { repaired: number }).repaired;
+  const chi = counts.vertCount - counts.edgeCount + counts.triCount;
+  const ok = before > 0 && got.intersections === 0 && got.flipped === 0 && chi === 2 && 2 * counts.edgeCount === 3 * counts.triCount && repaired > 0 && repaired < 20;
+  if (!ok) failures++;
+  console.log(`${String(res).padStart(4)}  przecięcia przed ${before}  po ${got.intersections}  odwrócone po ${got.flipped}  naprawione wierzchołki ${repaired}  χ ${chi}` + (ok ? "" : "  FAIL"));
 }
 console.log(failures ? `${failures} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failures ? 1 : 0);

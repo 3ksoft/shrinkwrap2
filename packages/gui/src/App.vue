@@ -47,6 +47,12 @@ watch(collapseOn, (value) => {
   sw?.setCollapse(value);
   void rebuildFoil();
 });
+/** Naprawa przecięć i odwróconych kolapsem krawędzi na końcu budowy. */
+const repairOn = ref(true);
+watch(repairOn, (value) => {
+  sw?.setRepair(value);
+  void rebuildFoil();
+});
 /** Upraszczanie QEM po ułożeniu folii. */
 const simplifyOn = ref(true);
 watch(simplifyOn, (value) => {
@@ -385,6 +391,10 @@ onUnmounted(() => {
       simplify
       <input v-model="simplifyOn" type="checkbox" />
     </label>
+    <label title="collapse edges of self-intersecting and flipped triangles at the end of the build">
+      repair
+      <input v-model="repairOn" type="checkbox" />
+    </label>
     <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification where the target is hidden; visible parts keep at most 0.5 h">
       tol
       <select v-model.number="tolerance">
@@ -406,7 +416,7 @@ onUnmounted(() => {
       <div class="title">foil</div>
       <div class="muted">{{ foil.vertCount }} vertices · {{ foil.triCount }} triangles · χ {{ foil.vertCount - foil.edgeCount + foil.triCount }}</div>
       <div class="muted">area {{ foil.area.toFixed(4) }} · volume {{ foil.volume.toFixed(4) }}</div>
-      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · simplified {{ foil.simplified }} · h {{ foil.h.toFixed(4) }}</div>
+      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · simplified {{ foil.simplified }} · repaired {{ foil.repaired }} · h {{ foil.h.toFixed(4) }}</div>
       <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
         gap max {{ foil.gap.max.toFixed(2) }} h · mean {{ foil.gap.mean.toFixed(2) }} h (s {{ (foil.skin / foil.h).toFixed(2) }} h)<template v-if="foil.gap.unreached">
           · <span :style="{ color: COLORS.deep }" title="purple in the target gap display">{{ foil.gap.unreached }} target triangles deeper than the band</span></template>

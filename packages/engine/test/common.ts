@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, COLLAPSE_ROUNDS, LIMITS, SIMPLIFY_ROUNDS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -248,7 +248,38 @@ export const simplifyPasses = (): [string, PassBody][] => [
   ]),
 ];
 
-export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false, collapse = true, simplify = false) {
+/** Naprawa: rundy kontroli folii i kolapsu krawędzi trójkątów przecinających się albo odwróconych. */
+export const repairPasses = (res: number): [string, PassBody][] => {
+  const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
+  return Array.from({ length: REPAIR_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["clearCheck", (pass) => pass.run(p.clearCheck, { workgroups: [bins, bins, bins] })],
+    ["measureQuality", (pass) => pass.run(p.measureQuality, { indirectBuffer: r.triDispatch })],
+    ["countBins", (pass) => pass.run(p.countBins, { indirectBuffer: r.triDispatch })],
+    ["scanBins", (pass) => pass.run(p.scanBins, { workgroups: [1, 1, 1] })],
+    ["binFoil", (pass) => pass.run(p.binFoil, { indirectBuffer: r.triDispatch })],
+    ["intersectFoil", (pass) => pass.run(p.intersectFoil, { workgroups: [bins, bins, bins] })],
+    ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+    ["markRepair", (pass) => pass.run(p.markRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["proposeRepair", (pass) => pass.run(p.proposeRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["claimCollapse", (pass) => pass.run(p.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["ringCollapse", (pass) => pass.run(p.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["tieCollapse", (pass) => pass.run(p.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["applyCollapse", (pass) => pass.run(p.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["scanCompact", (pass) => pass.run(p.scanCompact, { workgroups: [1, 1, 1] })],
+    ["moveVerts", (pass) => pass.run(p.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["moveVertData", (pass) => pass.run(p.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["moveEdges", (pass) => pass.run(p.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["moveTris", (pass) => pass.run(p.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
+    ["commitMesh", (pass) => pass.run(p.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["commitVertData", (pass) => pass.run(p.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["finishRepair", (pass) => pass.run(p.finishRepair, { items: 1 })],
+    ["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })],
+    ...adjacencyPasses(),
+  ]);
+};
+
+export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false, collapse = true, simplify = false, repair = false) {
   const cells = Math.ceil(res / CELL_GROUP);
   const grid = { workgroups: [cells, cells, cells] as [number, number, number] };
   await run(timing, [
@@ -291,6 +322,7 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
           ["restEdges", (pass) => pass.run(p.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
         ] as [string, PassBody][])
       : []),
+    ...(repair ? repairPasses(res) : []),
   ]);
 }
 
