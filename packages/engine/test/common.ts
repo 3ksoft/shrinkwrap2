@@ -310,6 +310,9 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
     ...(pull
       ? ([
           ["pullFoil", (pass) => pass.run(p.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+          ["smoothPull", (pass) => pass.run(p.smoothPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+          ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+          ["finishPull", (pass) => pass.run(p.finishPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
           // Relaksacja, flipy spłaszczonych trójkątów i druga relaksacja już na nowej topologii.
           ...(relax ? relaxPasses() : []),
           ...(relax && flip ? [...flipPasses(), ...relaxPasses()] : []),

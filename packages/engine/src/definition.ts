@@ -469,6 +469,15 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       air: read(air),
       pullDir,
     }, { params: wideParams, includes: ["geometry", "grid", "pull", "pullStart"] }),
+    smoothPull: program("smoothPull", {
+      counts,
+      verts,
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edges: read(edges),
+      pullDir: read(pullDir),
+    }, { params: wideParams }),
+    finishPull: program("finishPull", { params: uniform(params), counts, pullDir }, { params: wideParams, includes: ["grid"] }),
     clearFlips: program("clearFlips", { edgeTriCount, edgeFlip, triClaim, triLock, vertClaim, ringClaim }, { params: wideParams }),
     linkEdges: program("linkEdges", {
       counts,

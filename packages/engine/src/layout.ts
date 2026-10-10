@@ -172,6 +172,8 @@ export const SHADER_NAMES = [
   "sortAdjacency",
   "checkAdjacency",
   "pullFoil",
+  "smoothPull",
+  "finishPull",
   "relaxFoil",
   "commitRelax",
   "clearFlips",

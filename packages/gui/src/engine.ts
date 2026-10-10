@@ -374,7 +374,12 @@ export async function createEngine() {
           }
           if (!pull && simplify) simplification();
           if (pull) {
+            // Krok do najbliższego punktu celu na offsecie, uśredniony z sąsiadami (bez fałd na nierównościach
+            // drobniejszych niż krok siatki), potem zapas dla więzu cięciw.
             pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.smoothPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.finishPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             if (relax) relaxation();
             // Flipy spłaszczonych trójkątów (krawędź → trójkąty, kandydaci, flipy, nowe CSR) i druga
             // relaksacja już na nowej topologii.

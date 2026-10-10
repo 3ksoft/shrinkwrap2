@@ -278,6 +278,8 @@ Test (`test/check.ts`, część 5): icosfera na poziomie skinu z wierzchołkiem 
 
 Fałdy przy dociąganiu (kocioł, res 64; załamania między sąsiednimi trójkątami > 60° / > 90°): bez dociągania 244 / 8, przy 0.5 h 431 / 22, 0.25 h 630 / 78, 0.1 h 556 / 45. Robi je samo rzutowanie na najbliższy punkt celu (bez relaksacji i flipów 547 / 47, bez więzu cięciw 637 / 63): przy offsecie mniejszym niż h sąsiednie wierzchołki trafiają na różne nierówności celu drobniejsze niż krok siatki. Skin 0.6 h bez dociągania działa jak filtr.
 
+Dlatego krok dociągania jest uśredniany z sąsiadami: `pullFoil` liczy tylko kierunek i krok (`pullDir` = (kierunek, offset − odległość)), `smoothPull` przesuwa wierzchołek o pół własnego kroku i pół średniej kroków sąsiadów (sąsiad bez kierunku daje 0, więc obok ściany folia schodzi łagodnie), `commitRelax` zatwierdza, `finishPull` wpisuje w `w` zapas dla więzu cięciw. Na gładkim celu kroki sąsiadów są prawie równe (sfera w `test/pull.ts` bez zmian), a nierówności drobniejsze niż krok siatki się znoszą. Załamania > 60° / > 90° przy 0.25 h: kocioł (64) 630 / 78 → 489 / 54, policjant (256) 970 / 32 → 598 / 17, ławka (256) 3024 / 124 → 2007 / 71, odległość od celu bez zmian, 0 przebić i 0 odwróconych. Sama średnia sąsiadów (bez własnego kroku) wzmacniała szachownicę i zostawiała przebicia; więcej rund wygładzania (2, 6) zmniejszało załamania > 60° jeszcze trochę, ale > 90° nie, i przy 0.1 h wracały przebicia (część wierzchołków schodziła poniżej offsetu).
+
 ## Kontrola siatki folii
 
 Niezmienniki siatki, które mają pilnować każdej operacji na niej (`clearCheck`, `measureQuality`, `binFoil`, `intersectFoil`, `CheckStats`, flagi w `foilCheck`):
@@ -348,7 +350,7 @@ Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h p
 1. Punkty obserwacji zamiast rzutów: środki największych pustych kul (oś przyśrodkowa wolnej przestrzeni) rozglądają się wokół, żeby zobaczyć przerwy między palcami; komórki, których żaden punkt nie widzi, stają się ścianą floodu.
 2. Uchwyty z częściowego wypełniania (rewolwer χ −6 przy progu 0.9): mostki nad szczelinami z tunelami pod spodem. Do zmierzenia, czy tunele są cienkie (wtedy domknąć je naprawą albo progiem otoczenia) czy to rzeczywiste przejścia.
 3. Miejsca zakopane mimo s na podłodze wskazują, gdzie potrzebna jest gęstsza kratka (bloki).
-4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Dociąganie bez fałd: cel rzutowania wygładzony do skali siatki (zob. Naprawa przecięć i igieł).
+4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Dociąganie: po uśrednianiu kroku z sąsiadami zostaje ok. 2× więcej załamań niż bez dociągania.
 5. Symetria: kanoniczny układ assetu (góra, lewo–prawo, przód–tył) i symetryczne wyniki (uśrednianie z lustrem, remes połowy).
 6. Sprawdzić hipotezę o +0.83 % w `measureMud` na sześcianie obróconym względem kratki.
 7. Po remeshu: test zbieżności Jacobiego z Chebyshevem na gotowym CSR, kontakt z celem, model wzrostu.
