@@ -30,6 +30,8 @@ export const PULL_OFFSET = 0.25;
 export const PULL_ROUNDS = 4;
 /** Rundy relaksacji stycznej po dociągnięciu (`relaxFoil`, `commitRelax`). */
 export const RELAX_ROUNDS = 4;
+/** Rundy flipów krawędzi po relaksacji (każda: krawędź → trójkąty, kandydaci, flipy, nowe CSR). */
+export const FLIP_ROUNDS = 3;
 /** Grupa sumy prefiksowej listy sąsiadów; ta sama liczba w `includes/scan.wgsl`. */
 export const SCAN_GROUP = 256;
 /** Domyślna tolerancja płaskości scalania w h (`Params.adaptTolerance`). */
@@ -78,11 +80,12 @@ export const VIS_HIST_MAX = 1;
  */
 export const GAP_HIST_BINS = 32;
 /**
- * Kontrola folii: trójkąty w kubełkach CHECK_BIN³ komórek (pojemność CHECK_BIN_CAP) do testu
+ * Kontrola folii: trójkąty w kubełkach CHECK_BIN³ komórek (listy we wspólnej tablicy CHECK_BIN_ENTRIES) do testu
  * samoprzecięć, igła to jakość 4√3·pole / Σ l² poniżej NEEDLE_QUALITY. Te same liczby w `includes/check.wgsl`.
  */
 export const CHECK_BIN = 4;
-export const CHECK_BIN_CAP = 128;
+/** Wpisy wspólnej tablicy list kubełków: trójkąt trafia średnio do kilku kubełków. */
+export const CHECK_BIN_ENTRIES = 8 * LIMITS.MAX_TRIS;
 export const NEEDLE_QUALITY = 0.1;
 export const CHECK_BINS = Math.ceil(LIMITS.MAX_GRID_RES / CHECK_BIN) ** 3;
 export const GAP_HIST_MAX = 8;
@@ -144,6 +147,10 @@ export const SHADER_NAMES = [
   "pullFoil",
   "relaxFoil",
   "commitRelax",
+  "clearFlips",
+  "linkEdges",
+  "claimFlips",
+  "applyFlips",
   "pushChords",
   "pushVerts",
   "restEdges",
@@ -155,6 +162,8 @@ export const SHADER_NAMES = [
   "measureGap",
   "clearCheck",
   "measureQuality",
+  "countBins",
+  "scanBins",
   "binFoil",
   "intersectFoil",
   "clearChord",
@@ -162,7 +171,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "check", "pull", "pullStart", "pullScale", "scan", "relax"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -201,11 +210,17 @@ export const BUFFER_LABELS = {
   gapHistogram: "gapHistogram",
   binCount: "binCount",
   binTris: "binTris",
+  binStart: "binStart",
   foilCheck: "foilCheck",
   checkStats: "checkStats",
   pullPush: "pullPush",
   pullDir: "pullDir",
   vertDegree: "vertDegree",
+  edgeTriCount: "edgeTriCount",
+  edgeTris: "edgeTris",
+  edgeFlip: "edgeFlip",
+  triClaim: "triClaim",
+  triLock: "triLock",
   cellLevel: "cellLevel",
   blockVis: "blockVis",
   wrapStats: "wrapStats",

@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, LIMITS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, LIMITS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -169,7 +169,32 @@ export async function buildMud(
  * Siatka folii z błotka (Surface Nets) i argumenty dispatchu po trójkątach. `levels` > 0 scala komórki
  * w kostki do 2^levels według widoczności (`targetVisibility` przez `nearTri`, czyli po `splatNearest`).
  */
-export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false) {
+/** Lista sąsiadów (CSR wierzchołek → krawędzie): zliczenie, suma prefiksowa, wypełnienie, sortowanie. */
+export const adjacencyPasses = (): [string, PassBody][] => [
+  ["clearAdjacency", (pass) => pass.run(p.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ["countAdjacency", (pass) => pass.run(p.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["scanAdjacency", (pass) => pass.run(p.scanAdjacency, { workgroups: [1, 1, 1] })],
+  ["fillAdjacency", (pass) => pass.run(p.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["sortAdjacency", (pass) => pass.run(p.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+];
+
+const relaxPasses = (): [string, PassBody][] =>
+  Array.from({ length: RELAX_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["relaxFoil", (pass) => pass.run(p.relaxFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ]);
+
+/** Rundy flipów: krawędź → trójkąty, kandydaci, flipy, nowa lista sąsiadów. */
+const flipPasses = (): [string, PassBody][] =>
+  Array.from({ length: FLIP_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+    ["claimFlips", (pass) => pass.run(p.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["applyFlips", (pass) => pass.run(p.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ...adjacencyPasses(),
+  ]);
+
+export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false) {
   const cells = Math.ceil(res / CELL_GROUP);
   const grid = { workgroups: [cells, cells, cells] as [number, number, number] };
   await run(timing, [
@@ -191,21 +216,15 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
     ["buildTriangles", (pass) => pass.run(p.buildTriangles, grid)],
     ["countNonManifold", (pass) => pass.run(p.countNonManifold, grid)],
     ["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })],
-    // Lista sąsiadów (CSR wierzchołek → krawędzie): zliczenie, suma prefiksowa, wypełnienie, sortowanie.
-    ["clearAdjacency", (pass) => pass.run(p.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
-    ["countAdjacency", (pass) => pass.run(p.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
-    ["scanAdjacency", (pass) => pass.run(p.scanAdjacency, { workgroups: [1, 1, 1] })],
-    ["fillAdjacency", (pass) => pass.run(p.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
-    ["sortAdjacency", (pass) => pass.run(p.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ...adjacencyPasses(),
     // Dociąganie na offset, rundy więzu cięciw i długości spoczynkowe krawędzi z nowych pozycji. Liczby
     // wierzchołków i krawędzi CPU nie zna: dispatch na limit bufora, wątki ponad licznik wychodzą od razu.
     ...(pull
       ? ([
           ["pullFoil", (pass) => pass.run(p.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
-          ...(relax ? Array.from({ length: RELAX_ROUNDS }) : []).flatMap((): [string, PassBody][] => [
-            ["relaxFoil", (pass) => pass.run(p.relaxFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
-            ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
-          ]),
+          // Relaksacja, flipy spłaszczonych trójkątów i druga relaksacja już na nowej topologii.
+          ...(relax ? relaxPasses() : []),
+          ...(relax && flip ? [...flipPasses(), ...relaxPasses()] : []),
           ...Array.from({ length: PULL_ROUNDS }).flatMap((): [string, PassBody][] => [
             ["pushChords", (pass) => pass.run(p.pushChords, { indirectBuffer: r.triDispatch })],
             ["pushVerts", (pass) => pass.run(p.pushVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],

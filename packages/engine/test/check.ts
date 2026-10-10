@@ -5,8 +5,8 @@
 // - dwie przenikające się icosfery jako jedna siatka: przecięcia wzdłuż okręgu przenikania,
 // - icosfera z jednym wierzchołkiem przepchniętym na drugą stronę: przecięcia wokół wywiniętego wachlarza,
 // - pas osobnych trójkątów o wysokości od 0.0005 do 0.03 przy podstawie 0.02: jakość znana wzorem.
-// Część 2: folie z Surface Nets, jednolite i adaptacyjne (płaskość 0.5 h): bez samoprzecięć i bez trójkątów
-// odwróconych względem pola (zakładek).
+// Część 2: folie z Surface Nets: jednolite bez dociągania i adaptacyjne (płaskość 0.5 h) na ścieżce domyślnej
+// GUI, z dociąganiem i relaksacją: bez samoprzecięć i bez trójkątów odwróconych względem pola (zakładek).
 import { ADAPT_LEVELS, CELL_GROUP, CHECK_BIN, NEEDLE_QUALITY, wideWorkgroups } from "../src/layout";
 import { buildMud, buildSurface, device, icosphere, p, r, run, shapes, tube, uploadFoil, type Mesh, type Timing, type Vec3 } from "./common";
 
@@ -23,6 +23,8 @@ async function check(timing: Timing, res: number): Promise<Check> {
   await run(timing, [
     ["clearCheck", (pass) => pass.run(p.clearCheck, { workgroups: [bins, bins, bins] })],
     ["measureQuality", (pass) => pass.run(p.measureQuality, { indirectBuffer: r.triDispatch })],
+    ["countBins", (pass) => pass.run(p.countBins, { indirectBuffer: r.triDispatch })],
+    ["scanBins", (pass) => pass.run(p.scanBins, { workgroups: [1, 1, 1] })],
     ["binFoil", (pass) => pass.run(p.binFoil, { indirectBuffer: r.triDispatch })],
     ["intersectFoil", (pass) => pass.run(p.intersectFoil, { workgroups: [bins, bins, bins] })],
   ]);
@@ -143,7 +145,7 @@ for (const [name, mesh] of [
   }
 }
 
-console.log("\nczęść 2: folie z Surface Nets (adaptacyjne: płaskość 0.5 h, widoczność 1)");
+console.log("\nczęść 2: folie z Surface Nets (adaptacyjne: płaskość 0.5 h, widoczność 1, dociąganie i relaksacja)");
 console.log("model            res  mesh        F  przecięcia  odwrócone  igły  min q   przepełnienia");
 for (const shape of [shapes.sphere, shapes.cube, shapes.merged, { name: "tube", mesh: () => tube(0.5, 0.25, 0.8) }]) {
   const mesh = shape.mesh(0.02);
@@ -154,7 +156,7 @@ for (const shape of [shapes.sphere, shapes.cube, shapes.merged, { name: "tube", 
       await buildMud(timing, mesh, res, 0.02);
       device.queue.writeBuffer(r.targetVisibility.gpu, 0, visible);
       await run(timing, [["splatNearest", (pass) => pass.run(p.splatNearest, { workgroups: wideWorkgroups(mesh.tris.length) })]]);
-      await buildSurface(timing, res, levels);
+      await buildSurface(timing, res, levels, levels > 0, levels > 0);
       const got = await check(timing, res);
       const counts = (await r.counts.readback({ dropIfBusy: false })) as { triCount: number };
       const ok = got.intersections === 0 && got.flipped === 0 && got.binOverflow === 0;

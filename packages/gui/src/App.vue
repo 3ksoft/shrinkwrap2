@@ -37,6 +37,12 @@ watch(relaxOn, (value) => {
   sw?.setRelax(value);
   void rebuildFoil();
 });
+/** Flipy krawędzi spłaszczonych trójkątów po relaksacji. */
+const flipOn = ref(true);
+watch(flipOn, (value) => {
+  sw?.setFlip(value);
+  void rebuildFoil();
+});
 /** Tolerancja płaskości scalania w h. */
 const TOLERANCES = [0.25, 0.5, 1, 2, 4, 8, 16];
 const tolerance = ref(ADAPT_TOLERANCE);
@@ -350,6 +356,10 @@ onUnmounted(() => {
     <label v-if="pullOffset !== null" title="tangential relaxation after pulling: evens out triangles on the offset surface">
       relax
       <input v-model="relaxOn" type="checkbox" />
+    </label>
+    <label v-if="pullOffset !== null && relaxOn" title="flip edges of flat, badly shaped triangle pairs, then relax again">
+      flip
+      <input v-model="flipOn" type="checkbox" />
     </label>
     <label v-if="meshKind === 'adaptive'" title="flatness tolerance of merged cells">
       tol

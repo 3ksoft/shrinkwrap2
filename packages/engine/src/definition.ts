@@ -11,7 +11,7 @@ import {
   CARVE_BYTES,
   GAP_HIST_BINS,
   CHECK_BINS,
-  CHECK_BIN_CAP,
+  CHECK_BIN_ENTRIES,
   SCAN_GROUP,
   VIS_VIEWS,
   ADAPT_LEVELS,
@@ -135,10 +135,16 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const gapStats = engine.buffer(engine.type("GapStats"), { label: BUFFER_LABELS.gapStats, readback: true });
   const gapHistogram = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.gapHistogram, count: GAP_HIST_BINS, readback: true });
   const binCount = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.binCount, count: CHECK_BINS });
-  const binTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.binTris, count: CHECK_BINS * CHECK_BIN_CAP });
+  const binTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.binTris, count: CHECK_BIN_ENTRIES });
+  const binStart = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.binStart, count: CHECK_BINS });
   const foilCheck = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilCheck, count: LIMITS.MAX_TRIS });
   const checkStats = engine.buffer(engine.type("CheckStats"), { label: BUFFER_LABELS.checkStats, readback: true });
   const vertDegree = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.vertDegree, count: LIMITS.MAX_VERTS });
+  const edgeTriCount = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.edgeTriCount, count: LIMITS.MAX_EDGES });
+  const edgeTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.edgeTris, count: 2 * LIMITS.MAX_EDGES });
+  const edgeFlip = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.edgeFlip, count: LIMITS.MAX_EDGES });
+  const triClaim = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.triClaim, count: LIMITS.MAX_TRIS });
+  const triLock = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.triLock, count: LIMITS.MAX_TRIS });
   const pullDir = engine.buffer(engine.type("vec4f"), { label: BUFFER_LABELS.pullDir, count: LIMITS.MAX_VERTS });
   const pullPush = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.pullPush, count: LIMITS.MAX_VERTS });
   const cellLevel = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.cellLevel, count: cells });
@@ -446,6 +452,36 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       air: read(air),
       pullDir,
     }, { params: wideParams, includes: ["geometry", "grid", "pull", "pullStart"] }),
+    clearFlips: program("clearFlips", { edgeTriCount, edgeFlip, triClaim, triLock }, { params: wideParams }),
+    linkEdges: program("linkEdges", {
+      counts,
+      tris: read(tris),
+      edges: read(edges),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edgeTriCount,
+      edgeTris,
+    }),
+    claimFlips: program("claimFlips", {
+      verts: read(verts),
+      tris: read(tris),
+      edges: read(edges),
+      adjacency: read(adjacency),
+      edgeTriCount,
+      edgeTris: read(edgeTris),
+      edgeFlip,
+      triClaim,
+    }, { params: wideParams, includes: ["flip"] }),
+    applyFlips: program("applyFlips", {
+      verts: read(verts),
+      tris,
+      edges,
+      edgeTris: read(edgeTris),
+      edgeFlip: read(edgeFlip),
+      triClaim,
+      triLock,
+      meshStats,
+    }, { params: wideParams, includes: ["flip"] }),
     pushChords: program("pushChords", {
       params: uniform(params),
       counts,
@@ -509,14 +545,30 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       foilCheck,
       checkStats,
     }, { includes: ["grid", "mesh", "field", "check"] }),
-    binFoil: program("binFoil", { params: uniform(params), counts, verts: read(verts), tris: read(tris), binCount, binTris, checkStats }, {
+    countBins: program("countBins", { params: uniform(params), counts, verts: read(verts), tris: read(tris), binCount }, {
       includes: ["grid", "check"],
     }),
+    scanBins: program("scanBins", { params: uniform(params), binCount, binStart }, {
+      size: SCAN_GROUP,
+      params: finalizeParams,
+      includes: ["grid", "check", "scan"],
+    }),
+    binFoil: program("binFoil", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      binCount,
+      binStart: read(binStart),
+      binTris,
+      checkStats,
+    }, { includes: ["grid", "check"] }),
     intersectFoil: program("intersectFoil", {
       params: uniform(params),
       verts: read(verts),
       tris: read(tris),
       binCount,
+      binStart: read(binStart),
       binTris: read(binTris),
       foilCheck,
       checkStats,
@@ -572,11 +624,17 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       gapHistogram,
       binCount,
       binTris,
+      binStart,
       foilCheck,
       checkStats,
       pullPush,
       pullDir,
       vertDegree,
+      edgeTriCount,
+      edgeTris,
+      edgeFlip,
+      triClaim,
+      triLock,
       cellLevel,
       blockVis,
       wrapStats,

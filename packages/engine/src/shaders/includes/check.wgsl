@@ -1,8 +1,7 @@
-// Kontrola folii: kubełki trójkątów do testu samoprzecięć i jakość trójkątów. Te same liczby w layout.ts.
+// Kontrola folii: kubełki trójkątów do testu samoprzecięć (listy we wspólnej tablicy `binTris` od
+// `binStart`, liczności w `binCount`) i jakość trójkątów. Te same liczby w layout.ts.
 /** Bok kubełka w komórkach kratki. */
 const CHECK_BIN: u32 = 4u;
-/** Pojemność kubełka; nadmiar liczy `binOverflow`. */
-const CHECK_BIN_CAP: u32 = 128u;
 /** Igła: jakość trójkąta poniżej progu. */
 const NEEDLE_QUALITY: f32 = 0.1;
 

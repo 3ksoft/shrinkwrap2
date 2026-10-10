@@ -3,16 +3,17 @@
   let n = binRes();
   if (any(gid >= vec3<u32>(n))) { return; }
   let bin = binIndex(gid);
-  let count = min(atomicLoad(&binCount[bin]), CHECK_BIN_CAP);
+  let start = binStart[bin];
+  let count = min(atomicLoad(&binCount[bin]), arrayLength(&binTris) - min(start, arrayLength(&binTris)));
   for (var i = 0u; i < count; i++) {
-    let ti = binTris[bin * CHECK_BIN_CAP + i];
+    let ti = binTris[start + i];
     let s = tris[ti];
     let a0 = verts[s.a].pos;
     let a1 = verts[s.b].pos;
     let a2 = verts[s.c].pos;
     let loA = min(min(a0, a1), a2);
     for (var j = i + 1u; j < count; j++) {
-      let tj = binTris[bin * CHECK_BIN_CAP + j];
+      let tj = binTris[start + j];
       let u = tris[tj];
       if (s.a == u.a || s.a == u.b || s.a == u.c || s.b == u.a || s.b == u.b || s.b == u.c || s.c == u.a || s.c == u.b || s.c == u.c) { continue; }
       let b0 = verts[u.a].pos;

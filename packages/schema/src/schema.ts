@@ -91,6 +91,7 @@ export const $ = scope({
     nonManifoldEdges: "au32",
     openQuads: "au32",
     overflow: "au32",
+    flips: "au32",
   },
 
   ChordStats: {

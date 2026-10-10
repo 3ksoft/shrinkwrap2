@@ -9,6 +9,7 @@ import {
   PULL_OFFSET,
   PULL_ROUNDS,
   RELAX_ROUNDS,
+  FLIP_ROUNDS,
   BALANCE_ROUNDS,
   GAP_HIST_BINS,
   CHECK_BIN,
@@ -151,6 +152,8 @@ export async function createEngine() {
   let pull = true;
   /** Relaksacja styczna po dociągnięciu: wyrównuje trójkąty po powierzchni offsetu. */
   let relax = true;
+  /** Flipy krawędzi spłaszczonych trójkątów po relaksacji, potem druga relaksacja. */
+  let flip = true;
   /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie proste z rzutów `VIS_VIEWS`. */
   let mudMode: "flood" | "views" = "flood";
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
@@ -286,16 +289,34 @@ export async function createEngine() {
           // spoczynkowe krawędzi z nowych pozycji. Liczb wierzchołków i krawędzi CPU nie zna: dispatch na
           // limit bufora, wątki ponad licznik wychodzą od razu.
           // Lista sąsiadów (CSR wierzchołek → krawędzie): zliczenie, suma prefiksowa, wypełnienie, sortowanie.
-          pass.run(programs.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-          pass.run(programs.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          pass.run(programs.scanAdjacency, { workgroups: [1, 1, 1] });
-          pass.run(programs.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          pass.run(programs.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-          if (pull) {
-            pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            for (let round = 0; relax && round < RELAX_ROUNDS; round++) {
+          const adjacency = () => {
+            pass.run(programs.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.scanAdjacency, { workgroups: [1, 1, 1] });
+            pass.run(programs.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          };
+          const relaxation = () => {
+            for (let round = 0; round < RELAX_ROUNDS; round++) {
               pass.run(programs.relaxFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
               pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+          };
+          adjacency();
+          if (pull) {
+            pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            if (relax) relaxation();
+            // Flipy spłaszczonych trójkątów (krawędź → trójkąty, kandydaci, flipy, nowe CSR) i druga
+            // relaksacja już na nowej topologii.
+            if (relax && flip) {
+              for (let round = 0; round < FLIP_ROUNDS; round++) {
+                pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+                pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+                pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+                pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+                adjacency();
+              }
+              relaxation();
             }
             for (let round = 0; round < PULL_ROUNDS; round++) {
               pass.run(programs.pushChords, { indirectBuffer: resources.triDispatch });
@@ -316,6 +337,8 @@ export async function createEngine() {
           const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
           pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
           pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.countBins, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.scanBins, { workgroups: [1, 1, 1] });
           pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
           pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
           pass.run(programs.checkAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
@@ -362,6 +385,11 @@ export async function createEngine() {
         params.pullOffset = offset;
         writeParams();
       }
+    },
+
+    /** Flipy krawędzi po relaksacji od następnego `buildFoil`. */
+    setFlip(value: boolean): void {
+      flip = value;
     },
 
     /** Relaksacja styczna po dociągnięciu od następnego `buildFoil`. */
