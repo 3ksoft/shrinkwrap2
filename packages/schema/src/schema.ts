@@ -224,8 +224,6 @@ export const $ = scope({
   SheetFit: {
     scale: "vec3f",
     offset: "vec3f",
-    depthScale: "vec3f",
-    depthOffset: "vec3f",
     depthSpread: "vec3f",
   },
 

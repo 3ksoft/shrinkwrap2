@@ -62,16 +62,24 @@ const SHEET_FACING_JUMP = 6;
 /** Rampa pokrycia rzutu po zwróceniu powierzchni do jego kamery (cos, `sheetCover`). */
 export const SHEET_COVER_LO = 0.25;
 export const SHEET_COVER_HI = 0.5;
-/** Dopasowanie i test głębi obrazu (niżej, `SHEET_DEPTH_FIT`): sumy na rzut, wątki grupy, koszyki histogramu reszt, rundy,
- * próg przyjęcia próbki i tolerancja testu w rozrzutach, najmniejsza tolerancja w jednostkach modelu. */
-const SHEET_DEPTH_SUMS = 6;
+/**
+ * Dopasowanie i test głębi obrazu (niżej, `SHEET_DEPTH_TILE`): kafle na bok obrazu, wątki grupy kafla, co który piksel
+ * mapy, skok głębi celu wykluczający próbkę, koszyki histogramu reszt i ich szerokość, rundy, próg przyjęcia próbki
+ * w rozrzutach (najmniej SHEET_DEPTH_INLIER_FLOOR), tolerancja testu w rozrzutach, najmniejsza tolerancja i promień
+ * poszerzenia testu w pikselach głębi obrazu (`sheetDepthMismatch`).
+ */
+const SHEET_DEPTH_TILES = 16;
 const SHEET_DEPTH_GROUP = 128;
+const SHEET_DEPTH_STRIDE = 2;
+const SHEET_DEPTH_JUMP = 0.02;
 const SHEET_DEPTH_BINS = 64;
-const SHEET_DEPTH_BIN = 0.004;
+const SHEET_DEPTH_BIN = 0.0005;
 const SHEET_DEPTH_ROUNDS = 3;
 const SHEET_DEPTH_INLIER = 2.5;
+const SHEET_DEPTH_INLIER_FLOOR = 0.002;
 const SHEET_DEPTH_TOLERANCE = 3;
 const SHEET_DEPTH_FLOOR = 0.01;
+const SHEET_DEPTH_DILATE = 2;
 
 /**
  * Cel w siatce obrazu rzutu `instanceIndex`: te same współrzędne co `sheetUv`, w przestrzeni przycięcia z w = (distance + z)
@@ -211,25 +219,73 @@ fn imageDepth(uv: vec2f) -> f32 {
     return mix(mix(d00, d10, t.x), mix(d01, d11, t.x), t.y);
 }
 
-/**
- * Niezgodność głębi rzutu k w punkcie folii: odległość głębi punktu od głębi obrazu po dopasowaniu
- * (\`sheetFit.depthScale\`, \`depthOffset\`) przez tolerancję: SHEET_DEPTH_TOLERANCE rozrzutu dopasowania,
- * najmniej SHEET_DEPTH_FLOOR. 0 bez głębi obrazu albo bez dopasowania (rozrzut ≤ 0).
- */
-fn sheetDepthMismatch(k: u32, world: vec3f, uv: vec2f) -> f32 {
-    let view = sheetViews[k];
-    let spread = sheetFit.depthSpread[k];
-    if (view.depth == 0u || spread <= 0.0) { return 0.0; }
-    let predicted = sheetFit.depthScale[k] * imageDepth(uv) + sheetFit.depthOffset[k];
-    return abs(dot(world, view.forward) - predicted) / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
+/** Prosta głębi obrazu → głębia celu (a, b) rzutu k w punkcie obrazu: dwuliniowo między środkami kafli (\`sheetDepthTiles\`). */
+fn depthLine(k: u32, uv: vec2f) -> vec2f {
+    let f = clamp(uv * ${SHEET_DEPTH_TILES}.0 - 0.5, vec2f(0.0), vec2f(${SHEET_DEPTH_TILES - 1}.0));
+    let i = vec2u(floor(f));
+    let j = min(i + vec2u(1u), vec2u(${SHEET_DEPTH_TILES - 1}u));
+    let t = f - floor(f);
+    let base = k * ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u;
+    let a = sheetDepthTiles[base + i.y * ${SHEET_DEPTH_TILES}u + i.x].xy;
+    let b = sheetDepthTiles[base + i.y * ${SHEET_DEPTH_TILES}u + j.x].xy;
+    let c = sheetDepthTiles[base + j.y * ${SHEET_DEPTH_TILES}u + i.x].xy;
+    let d = sheetDepthTiles[base + j.y * ${SHEET_DEPTH_TILES}u + j.x].xy;
+    return mix(mix(a, b, t.x), mix(c, d, t.x), t.y);
 }
 
-/** Głębokość widocznej powierzchni celu (z = forward · punkt) w punkcie obrazu rzutu k; 1e9 poza celem i poza obrazem. */
+/** Niezgodność głębi w jednym punkcie obrazu (bez tolerancji); 0 poza celem. */
+fn depthResidual(k: u32, uv: vec2f) -> f32 {
+    let seen = seenDepth(k, uv);
+    if (seen > 1e8) { return 0.0; }
+    let line = depthLine(k, uv);
+    return abs(seen - line.x * imageDepth(uv) - line.y);
+}
+
+/**
+ * Niezgodność głębi rzutu k w punkcie obrazu: głębia widocznej powierzchni celu w pikselu (\`seenDepth\`) od głębi
+ * obrazu po dopasowaniu kafla (\`depthLine\`) przez tolerancję: SHEET_DEPTH_TOLERANCE rozrzutu (\`sheetFit.depthSpread\`,
+ * mediana kafli), najmniej SHEET_DEPTH_FLOOR. Największa z punktu i czterech sąsiadów o SHEET_DEPTH_DILATE pikseli głębi obrazu: na brzegu
+ * niezgodnego pasa głębia i kolor obrazu mieszają się dwuliniowo, więc tuż za brzegiem niezgodność była już pod progiem,
+ * a kolor jeszcze z pasa (test sheetDepth: przy jednym pikselu magenta pasa przesuwała dopasowanie barw przy res 64 o 3 %).
+ * Różnica głębokości liczy się wzdłuż normalnej: razy zwrócenie \`facing\` (cos). Na ślizgowej powierzchni (bok twarzy,
+ * żuchwa) głębokość zmienia się o wiele na piksel, więc małe przesunięcie powierzchni dawało dużą różnicę głębokości i
+ * rzut gasł pasami wzdłuż wierszy obrazu. 0 bez głębi obrazu, bez dopasowania (rozrzut ≤ 0) i poza celem.
+ */
+fn sheetDepthMismatch(k: u32, uv: vec2f, facing: f32) -> f32 {
+    let spread = sheetFit.depthSpread[k];
+    if (sheetViews[k].depth == 0u || spread <= 0.0) { return 0.0; }
+    let step = ${SHEET_DEPTH_DILATE}.0 / vec2f(textureDimensions(sheetImageDepth));
+    var worst = depthResidual(k, uv);
+    worst = max(worst, max(depthResidual(k, uv + vec2f(step.x, 0.0)), depthResidual(k, uv - vec2f(step.x, 0.0))));
+    worst = max(worst, max(depthResidual(k, uv + vec2f(0.0, step.y)), depthResidual(k, uv - vec2f(0.0, step.y))));
+    return facing * worst / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
+}
+
+/** Głębokość widocznej powierzchni celu (z = forward · punkt) w pikselu mapy rzutu k; 1e9 poza celem. */
+fn seenTexel(k: u32, pixel: vec2i) -> f32 {
+    let d = textureLoad(sheetSeen, pixel, i32(k), 0);
+    return select((d - 0.5) * ${2 * SHEET_EXTENT}, 1e9, d >= 1.0);
+}
+
+/**
+ * Głębokość widocznej powierzchni celu w punkcie obrazu rzutu k: dwuliniowo z czterech pikseli mapy, a gdy któryś leży
+ * poza celem (brzeg sylwetki), najbliższy piksel; 1e9 poza celem i poza obrazem. Najbliższy piksel wszędzie dawał
+ * głębokość schodkami, więc zwrócenie z nachylenia skakało co piksel mapy i rzut na ślizgowej powierzchni (bok twarzy
+ * przy włosach) gasł i zapalał się zębami.
+ */
 fn seenDepth(k: u32, uv: vec2f) -> f32 {
     if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) { return 1e9; }
     let size = vec2i(textureDimensions(sheetSeen).xy);
-    let d = textureLoad(sheetSeen, min(vec2i(uv * vec2f(size)), size - vec2i(1)), i32(k), 0);
-    return select((d - 0.5) * ${2 * SHEET_EXTENT}, 1e9, d >= 1.0);
+    let last = size - vec2i(1);
+    let f = uv * vec2f(size) - 0.5;
+    let i = vec2i(floor(f));
+    let t = f - floor(f);
+    let d00 = seenTexel(k, clamp(i, vec2i(0), last));
+    let d10 = seenTexel(k, clamp(i + vec2i(1, 0), vec2i(0), last));
+    let d01 = seenTexel(k, clamp(i + vec2i(0, 1), vec2i(0), last));
+    let d11 = seenTexel(k, clamp(i + vec2i(1, 1), vec2i(0), last));
+    if (max(max(d00, d10), max(d01, d11)) > 1e8) { return seenTexel(k, min(vec2i(uv * vec2f(size)), last)); }
+    return mix(mix(d00, d10, t.x), mix(d01, d11, t.x), t.y);
 }
 
 /** Punkt leży za widoczną powierzchnią celu w swoim pikselu dalej niż SHEET_SEEN_TOLERANCE · h. */
@@ -242,8 +298,9 @@ fn sheetHidden(k: u32, p: vec3f) -> bool {
  * folii: na osi obrazu (prawo, góra) najmniejsze kwadraty przyrostu głębokości z próbek o ±SHEET_FACING_STEP · h i dwa
  * razy dalej. Wgłębienia i fałdy mniejsze od komórki znikają, więc folia, która je przykrywa, bierze obraz; normalna
  * najbliższego punktu celu leżała w nich na ścianie albo pod nawisem (fałda powieki z teksturą Trellisa czarną) i
- * gasiła rzut. Próbka za skokiem głębi (inna powierzchnia przed albo za) albo poza celem się nie liczy; bez celu w
- * pikselu 0.
+ * gasiła rzut. Normalne ścian widocznego celu zamiast nachylenia dawały zwrócenie wyższe na drobnej geometrii (włosy) i
+ * większe zęby na boku twarzy. Próbka za skokiem głębi (inna powierzchnia przed albo za) albo poza celem się nie liczy;
+ * bez celu w pikselu 0.
  */
 fn seenFacing(k: u32, p: vec3f) -> f32 {
     let view = sheetViews[k];
@@ -292,7 +349,7 @@ fn sheetSample(k: u32, world: vec3f, depthTest: bool) -> vec4f {
     let texel = sheetTexel(k, source);
     var cover = texel.a;
     // Obraz mówi o innej głębokości niż folia (pasmo włosów przed czołem, którego model nie ma): rzut nie kryje.
-    if (depthTest) { cover *= 1.0 - smoothstep(1.0, 1.5, sheetDepthMismatch(k, source, sheetUv(k, source))); }
+    if (depthTest) { cover *= 1.0 - smoothstep(1.0, 1.5, sheetDepthMismatch(k, sheetUv(k, source), seenFacing(k, source))); }
     return vec4f(texel.rgb, cover);
 }
 
@@ -366,118 +423,157 @@ sheetFit.offset = offset;
 for (var i = 0u; i < ${SHEET_FIT_SUMS}u; i++) { atomicStore(&sheetFitSums[i], 0u); }`;
 
 /**
- * Dopasowanie głębi obrazu do folii, osobno na rzut: głębia folii d (wzdłuż osi rzutu) ≈ a · v + b, v to głębia
- * obrazu z Depth Anything (względna, afiniczna). Próbki jak w dopasowaniu barw: środki trójkątów, które rzut
- * pokrywa (`depthPoint`). Najmniejsze kwadraty z sum n, Σv, Σv², Σd, Σvd, Σd² w f32: jedna grupa SHEET_DEPTH_GROUP
- * wątków, każdy sumuje swoje trójkąty, potem drzewo w pamięci grupy i prosta w wątku 0. Sumy atomowe w stałym
- * przecinku obciążały prostą: głębia obrazu jest gładka, więc błędy zaokrągleń v² i vd się nie znoszą (sfera przy
- * res 128: nachylenie o 2 % za płaskie). Pierwsze dopasowanie bierze wszystkie próbki, potem SHEET_DEPTH_ROUNDS
- * rund: histogram |reszt| (SHEET_DEPTH_BINS koszyków po SHEET_DEPTH_BIN, atomowo) daje odporny rozrzut
- * 1.4826 · mediana, a dopasowanie bierze tylko próbki w SHEET_DEPTH_INLIER takiego rozrzutu (najmniej
- * SHEET_DEPTH_FLOOR). Próg z odchylenia zwykłych reszt zbiegał za wolno: łata obrazu z głębią bliżej, ok. 18 % pola,
- * zawyżała rozrzut i zostawała w dopasowaniu. Po ostatniej rundzie rozrzut to odchylenie reszt przyjętych próbek;
- * ≤ 0 znaczy brak dopasowania (bez głębi albo mniej niż SHEET_FIT_MIN próbek) i test w `sheetSample` się nie włącza.
+ * Dopasowanie głębi obrazu do celu w przestrzeni obrazu, osobno na rzut i kafel (SHEET_DEPTH_TILES × SHEET_DEPTH_TILES
+ * na obraz): głębia widocznej powierzchni celu d (`sheetSeen`) ≈ a · v + b, v to głębia obrazu (względna). Jedna prosta
+ * na całą postać zostawiała rozrzut 0.03–0.04 w gładkich pasach (Depth Anything i Depth Pro wyginają głębię klatki
+ * piersiowej względem rąk i nóg), więc tolerancja testu wynosiła ok. 0.1, a rondo kapelusza z twarzą z obrazu na sobie
+ * (ok. 0.05) przechodziło; prosta na kafel ma rozrzut ok. 0.006. Próbki: co SHEET_DEPTH_STRIDE piksel mapy kafla w
+ * wycinku (alfa ≥ 0.98), z celem w pikselu i w sąsiadach o ±2 px bez skoku głębi ponad SHEET_DEPTH_JUMP (brzegi
+ * sylwetki i zasłonięć). Grupa SHEET_DEPTH_GROUP wątków na kafel: sumy n, Σv, Σv², Σd, Σvd w f32 i drzewo w pamięci
+ * grupy (sumy atomowe w stałym przecinku obciążały prostą o 2–3 %), potem SHEET_DEPTH_ROUNDS rund: histogram |reszt| w
+ * pamięci grupy daje odporny rozrzut 1.4826 · mediana, a dopasowanie bierze próbki w SHEET_DEPTH_INLIER takiego rozrzutu.
+ * Kafel bez SHEET_FIT_MIN próbek albo z płaską głębią obrazu (wariancja v ≤ 1e-5) jest pusty (w = 0).
  */
-const SHEET_DEPTH_POINT = /* wgsl */ `
-/** Próbka dopasowania głębi rzutu k w środku trójkąta i: (v, d, 1); z = 0 bez głębi albo poza rzutem. */
-fn depthPoint(k: u32, i: u32) -> vec3f {
-    let view = sheetViews[k];
-    if (view.depth == 0u) { return vec3f(0.0); }
-    let t = tris[i];
-    let a = verts[t.a].pos;
-    let b = verts[t.b].pos;
-    let c = verts[t.c].pos;
-    let p = (a + b + c) / 3.0;
-    if (sheetSample(k, p, false).a * sheetCover(k, p) < 0.5) { return vec3f(0.0); }
-    let source = sheetSource(k, p);
-    return vec3f(imageDepth(sheetUv(k, source)), dot(source, view.forward), 1.0);
-}
-
-fn depthResidual(k: u32, point: vec3f) -> f32 {
-    return abs(point.y - sheetFit.depthScale[k] * point.x - sheetFit.depthOffset[k]);
+const SHEET_DEPTH_SAMPLE = /* wgsl */ `
+/** Próbka dopasowania głębi rzutu k w pikselu mapy: (v, d, 1); z = 0 bez próbki. */
+fn depthSample(k: u32, pixel: vec2i) -> vec3f {
+    let size = vec2i(textureDimensions(sheetSeen).xy);
+    let d = seenTexel(k, pixel);
+    if (d > 1e8) { return vec3f(0.0); }
+    for (var n = 0u; n < 4u; n++) {
+        let o = select(vec2i(0, select(-2, 2, n == 3u)), vec2i(select(-2, 2, n == 1u), 0), n < 2u);
+        let q = clamp(pixel + o, vec2i(0), size - vec2i(1));
+        if (abs(seenTexel(k, q) - d) > ${SHEET_DEPTH_JUMP}) { return vec3f(0.0); }
+    }
+    let uv = (vec2f(pixel) + 0.5) / vec2f(size);
+    if (textureSampleLevel(sheetTexture, sheetSampler, uv, 0.0).a < 0.98) { return vec3f(0.0); }
+    return vec3f(imageDepth(uv), d, 1.0);
 }`;
 
 const SHEET_DEPTH_SHARED = /* wgsl */ `
-var<workgroup> depthPartials: array<array<f32, ${SHEET_VIEWS * SHEET_DEPTH_SUMS}>, ${SHEET_DEPTH_GROUP}>;`;
+var<workgroup> depthPartials: array<array<f32, 5>, ${SHEET_DEPTH_GROUP}>;
+var<workgroup> depthHistogram: array<atomic<u32>, ${SHEET_DEPTH_BINS}>;
+var<workgroup> depthLineShared: vec2f;
+var<workgroup> depthSpreadShared: f32;`;
 
-const SHEET_DEPTH_RESET = /* wgsl */ `
-sheetFit.depthSpread = vec3f(-1.0);`;
-
-const SHEET_DEPTH_FIT = /* wgsl */ `
-var sums: array<f32, ${SHEET_VIEWS * SHEET_DEPTH_SUMS}>;
-let count = atomicLoad(&counts.triCount);
-for (var i = lix; i < count; i += ${SHEET_DEPTH_GROUP}u) {
-    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-        let point = depthPoint(k, i);
-        if (point.z == 0.0) { continue; }
-        let spread = sheetFit.depthSpread[k];
-        if (spread > 0.0 && depthResidual(k, point) > max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_INLIER} * spread)) { continue; }
-        let s = k * ${SHEET_DEPTH_SUMS}u;
-        sums[s] += 1.0;
-        sums[s + 1u] += point.x;
-        sums[s + 2u] += point.x * point.x;
-        sums[s + 3u] += point.y;
-        sums[s + 4u] += point.x * point.y;
-        sums[s + 5u] += point.y * point.y;
-    }
+const SHEET_DEPTH_TILE = /* wgsl */ `
+let tile = gid.x / ${SHEET_DEPTH_GROUP}u;
+let k = tile / ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u;
+let cell = tile % ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u;
+let size = vec2u(textureDimensions(sheetSeen).xy);
+let lo = vec2u(cell % ${SHEET_DEPTH_TILES}u, cell / ${SHEET_DEPTH_TILES}u) * size / ${SHEET_DEPTH_TILES}u;
+let hi = (vec2u(cell % ${SHEET_DEPTH_TILES}u, cell / ${SHEET_DEPTH_TILES}u) + vec2u(1u)) * size / ${SHEET_DEPTH_TILES}u;
+let span = (hi - lo + vec2u(${SHEET_DEPTH_STRIDE - 1}u)) / ${SHEET_DEPTH_STRIDE}u;
+let enabled = sheetViews[k].enabled != 0u && sheetViews[k].depth != 0u;
+let count = select(0u, span.x * span.y, enabled);
+if (lix == 0u) {
+    depthLineShared = vec2f(0.0);
+    depthSpreadShared = -1.0;
 }
-depthPartials[lix] = sums;
-workgroupBarrier();
-for (var stride = ${SHEET_DEPTH_GROUP / 2}u; stride > 0u; stride /= 2u) {
-    if (lix < stride) {
-        for (var j = 0u; j < ${SHEET_VIEWS * SHEET_DEPTH_SUMS}u; j++) { depthPartials[lix][j] += depthPartials[lix + stride][j]; }
+var valid = false;
+for (var round = 0u; round <= ${SHEET_DEPTH_ROUNDS}u; round++) {
+    workgroupBarrier();
+    let line = depthLineShared;
+    let gate = max(${SHEET_DEPTH_INLIER_FLOOR}, ${SHEET_DEPTH_INLIER} * depthSpreadShared);
+    var sums: array<f32, 5>;
+    for (var i = lix; i < count; i += ${SHEET_DEPTH_GROUP}u) {
+        let p = depthSample(k, vec2i(lo + vec2u(i % span.x, i / span.x) * ${SHEET_DEPTH_STRIDE}u));
+        if (p.z == 0.0) { continue; }
+        if (round > 0u && abs(p.y - line.x * p.x - line.y) > gate) { continue; }
+        sums[0] += 1.0;
+        sums[1] += p.x;
+        sums[2] += p.x * p.x;
+        sums[3] += p.y;
+        sums[4] += p.x * p.y;
+    }
+    depthPartials[lix] = sums;
+    workgroupBarrier();
+    for (var stride = ${SHEET_DEPTH_GROUP / 2}u; stride > 0u; stride /= 2u) {
+        if (lix < stride) {
+            for (var j = 0u; j < 5u; j++) { depthPartials[lix][j] += depthPartials[lix + stride][j]; }
+        }
+        workgroupBarrier();
+    }
+    if (lix == 0u) {
+        let n = depthPartials[0][0];
+        let mv = depthPartials[0][1] / max(n, 1.0);
+        let vv = depthPartials[0][2] / max(n, 1.0) - mv * mv;
+        let md = depthPartials[0][3] / max(n, 1.0);
+        let vd = depthPartials[0][4] / max(n, 1.0) - mv * md;
+        if (n >= ${SHEET_FIT_MIN}.0 && vv > 1e-5) {
+            let a = vd / vv;
+            depthLineShared = vec2f(a, md - a * mv);
+        }
+    }
+    if (lix < ${SHEET_DEPTH_BINS}u) { atomicStore(&depthHistogram[lix], 0u); }
+    workgroupBarrier();
+    let fitted = depthLineShared;
+    for (var i = lix; i < count; i += ${SHEET_DEPTH_GROUP}u) {
+        let p = depthSample(k, vec2i(lo + vec2u(i % span.x, i / span.x) * ${SHEET_DEPTH_STRIDE}u));
+        if (p.z == 0.0) { continue; }
+        let bin = min(u32(abs(p.y - fitted.x * p.x - fitted.y) / ${SHEET_DEPTH_BIN}), ${SHEET_DEPTH_BINS - 1}u);
+        atomicAdd(&depthHistogram[bin], 1u);
     }
     workgroupBarrier();
-}
-if (lix != 0u) { return; }
-for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-    let s = k * ${SHEET_DEPTH_SUMS}u;
-    let n = depthPartials[0][s];
-    var scale = 0.0;
-    var offset = 0.0;
-    var spread = -1.0;
-    if (n >= ${SHEET_FIT_MIN}.0) {
-        let mv = depthPartials[0][s + 1u] / n;
-        let vv = depthPartials[0][s + 2u] / n - mv * mv;
-        let md = depthPartials[0][s + 3u] / n;
-        let vd = depthPartials[0][s + 4u] / n - mv * md;
-        let dd = depthPartials[0][s + 5u] / n - md * md;
-        if (vv > 1e-6) {
-            scale = vd / vv;
-            offset = md - scale * mv;
-            spread = sqrt(max(dd - scale * vd, 1e-8));
-        }
-    }
-    sheetFit.depthScale[k] = scale;
-    sheetFit.depthOffset[k] = offset;
-    sheetFit.depthSpread[k] = spread;
-}`;
-
-const SHEET_DEPTH_HISTOGRAM = /* wgsl */ `
-if (gid.x >= atomicLoad(&counts.triCount)) { return; }
-for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-    if (sheetFit.depthSpread[k] <= 0.0) { continue; }
-    let point = depthPoint(k, gid.x);
-    if (point.z == 0.0) { continue; }
-    let bin = min(u32(depthResidual(k, point) / ${SHEET_DEPTH_BIN}), ${SHEET_DEPTH_BINS - 1}u);
-    atomicAdd(&sheetFitSums[${SHEET_FIT_SUMS}u + k * ${SHEET_DEPTH_BINS}u + bin], 1u);
-}`;
-
-const SHEET_DEPTH_MEDIAN = /* wgsl */ `
-for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-    let h = ${SHEET_FIT_SUMS}u + k * ${SHEET_DEPTH_BINS}u;
-    var total = 0u;
-    for (var i = 0u; i < ${SHEET_DEPTH_BINS}u; i++) { total += atomicLoad(&sheetFitSums[h + i]); }
-    if (total > 0u) {
+    if (lix == 0u) {
+        var total = 0u;
+        for (var b = 0u; b < ${SHEET_DEPTH_BINS}u; b++) { total += atomicLoad(&depthHistogram[b]); }
         var below = 0u;
         var median = ${SHEET_DEPTH_BINS - 1}u;
-        for (var i = 0u; i < ${SHEET_DEPTH_BINS}u; i++) {
-            below += atomicLoad(&sheetFitSums[h + i]);
-            if (2u * below >= total) { median = i; break; }
+        for (var b = 0u; b < ${SHEET_DEPTH_BINS}u; b++) {
+            below += atomicLoad(&depthHistogram[b]);
+            if (2u * below >= total) { median = b; break; }
         }
-        sheetFit.depthSpread[k] = 1.4826 * (f32(median) + 0.5) * ${SHEET_DEPTH_BIN};
+        let n = depthPartials[0][0];
+        let mv = depthPartials[0][1] / max(n, 1.0);
+        valid = n >= ${SHEET_FIT_MIN}.0 && depthPartials[0][2] / max(n, 1.0) - mv * mv > 1e-5;
+        depthSpreadShared = select(-1.0, 1.4826 * (f32(median) + 0.5) * ${SHEET_DEPTH_BIN}, valid);
     }
-    for (var i = 0u; i < ${SHEET_DEPTH_BINS}u; i++) { atomicStore(&sheetFitSums[h + i], 0u); }
+}
+if (lix == 0u) {
+    sheetDepthTiles[tile] = vec4f(depthLineShared, depthSpreadShared, select(0.0, 1.0, valid));
+}`;
+
+/**
+ * Po kaflach, jeden wątek: puste kafle dostają średnią sąsiadów (4) z kafli dopasowanych albo wypełnionych w poprzednich
+ * rundach (w = runda + 2), rozrzut rzutu to mediana rozrzutów dopasowanych kafli; bez nich −1 (test się nie włącza).
+ */
+const SHEET_DEPTH_FINALIZE = /* wgsl */ `
+for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    let base = k * ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u;
+    for (var round = 0u; round < ${SHEET_DEPTH_TILES}u; round++) {
+        for (var i = 0u; i < ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u; i++) {
+            if (sheetDepthTiles[base + i].w != 0.0) { continue; }
+            let x = i32(i % ${SHEET_DEPTH_TILES}u);
+            let y = i32(i / ${SHEET_DEPTH_TILES}u);
+            var sum = vec2f(0.0);
+            var n = 0.0;
+            for (var d = 0u; d < 4u; d++) {
+                let o = select(vec2i(0, select(-1, 1, d == 3u)), vec2i(select(-1, 1, d == 1u), 0), d < 2u);
+                let q = vec2i(x, y) + o;
+                if (any(q < vec2i(0)) || any(q >= vec2i(${SHEET_DEPTH_TILES}))) { continue; }
+                let w = sheetDepthTiles[base + u32(q.y) * ${SHEET_DEPTH_TILES}u + u32(q.x)].w;
+                if (w == 0.0 || w > f32(round) + 1.0) { continue; }
+                sum += sheetDepthTiles[base + u32(q.y) * ${SHEET_DEPTH_TILES}u + u32(q.x)].xy;
+                n += 1.0;
+            }
+            if (n > 0.0) { sheetDepthTiles[base + i] = vec4f(sum / n, -1.0, f32(round) + 2.0); }
+        }
+    }
+    var fitted = 0u;
+    for (var i = 0u; i < ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u; i++) { if (sheetDepthTiles[base + i].w == 1.0) { fitted++; } }
+    var median = -1.0;
+    for (var i = 0u; i < ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u; i++) {
+        let t = sheetDepthTiles[base + i];
+        if (t.w != 1.0) { continue; }
+        var below = 0u;
+        for (var j = 0u; j < ${SHEET_DEPTH_TILES * SHEET_DEPTH_TILES}u; j++) {
+            let u = sheetDepthTiles[base + j];
+            if (u.w == 1.0 && (u.z < t.z || (u.z == t.z && j < i))) { below++; }
+        }
+        if (below == fitted / 2u) { median = t.z; }
+    }
+    sheetFit.depthSpread[k] = median;
 }`;
 
 /**
@@ -517,7 +613,7 @@ if (camera.foilSource == ${FOIL.depth}u) {
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
         if (sheetSample(k, world, false).a * sheetCover(k, world) < 0.5) { continue; }
         let source = sheetSource(k, world);
-        mismatch = max(mismatch, sheetDepthMismatch(k, source, sheetUv(k, source)));
+        mismatch = max(mismatch, sheetDepthMismatch(k, sheetUv(k, source), seenFacing(k, source)));
     }
     base = select(vec3f(0.55, 0.58, 0.62), heat(mismatch / 2.0), mismatch >= 0.0);
     alpha = 1.0;
@@ -723,10 +819,9 @@ export class Renderer {
       depthProgram: ReturnType<Sandblaster<typeof $.t>["render"]>;
       fitSample: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       fitFinalize: ReturnType<Sandblaster<typeof $.t>["compute"]>;
-      depthReset: ReturnType<Sandblaster<typeof $.t>["compute"]>;
-      depthFit: ReturnType<Sandblaster<typeof $.t>["compute"]>;
-      depthHistogram: ReturnType<Sandblaster<typeof $.t>["compute"]>;
-      depthMedian: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthTile: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthFinalize: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthTiles: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       imageDepth: ReturnType<Sandblaster<typeof $.t>["texture"]>;
       triDispatch: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       fit: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
@@ -859,6 +954,8 @@ export class Renderer {
       baseSampler,
     } as const;
     const sheetFit = engine.buffer(engine.type("SheetFit"), { label: "sheetFit", readback: true });
+    // Proste głębi obrazu na kafel: (a, b, rozrzut, w), w = 1 dopasowany, > 1 wypełniony od sąsiadów, 0 pusty.
+    const sheetDepthTiles = engine.buffer(engine.type("vec4f"), { label: "sheetDepthTiles", count: SHEET_VIEWS * SHEET_DEPTH_TILES * SHEET_DEPTH_TILES, readback: true });
     const sheet = {
       sheetViews: { resource: sheetViews, buffer: { type: "read-only-storage" } },
       sheetTexture,
@@ -866,9 +963,10 @@ export class Renderer {
       sheetSeen: { resource: sheetSeen, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
       sheetImageDepth: { resource: sheetImageDepth, texture: { sampleType: "unfilterable-float" } },
       sheetFit: { resource: sheetFit, buffer: { type: "uniform" } },
+      sheetDepthTiles: { resource: sheetDepthTiles, buffer: { type: "read-only-storage" } },
     } as const;
-    // Sumy dopasowania barw, za nimi histogramy reszt głębi na rzut.
-    const sheetFitSums = engine.buffer(engine.type("au32"), { label: "sheetFitSums", count: SHEET_FIT_SUMS + SHEET_VIEWS * SHEET_DEPTH_BINS });
+    // Sumy dopasowania barw.
+    const sheetFitSums = engine.buffer(engine.type("au32"), { label: "sheetFitSums", count: SHEET_FIT_SUMS });
     const counts = engine.buffer(engine.type("Counts"), { label: "counts", buffer: resources.counts.gpu });
     const triDispatch = engine.buffer(engine.type("DispatchArgs"), { label: "triDispatch", buffer: resources.triDispatch.gpu });
     const fitSample = engine.compute({
@@ -891,48 +989,23 @@ export class Renderer {
       resources: { sheetFitSums, sheetFit },
       compute: { entryPoint: "sheetFitFinalize", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_FIT_FINALIZE },
     });
-    const depthReset = engine.compute({
-      label: "sheetDepthReset",
-      resources: { sheetFit },
-      compute: { entryPoint: "sheetDepthReset", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_DEPTH_RESET },
-    });
-    // Jedna grupa: próg próbki czyta `sheetFit`, a wątek 0 zapisuje go po redukcji, więc storage do zapisu zamiast uniformu.
-    const depthFit = engine.compute({
-      label: "sheetDepthFit",
-      includes: [TARGET_POINT, SHEET_SAMPLE, SHEET_DEPTH_POINT, SHEET_DEPTH_SHARED],
+    const depthTile = engine.compute({
+      label: "sheetDepthTile",
+      includes: [TARGET_POINT, SHEET_SAMPLE, SHEET_DEPTH_SAMPLE, SHEET_DEPTH_SHARED],
       resources: {
-        counts,
         params: surface.params,
         nearTri: surface.nearTri,
         targetVerts: surface.targetVerts,
         targetTris: surface.targetTris,
-        verts: { resource: verts, buffer: { type: "read-only-storage" } },
-        tris: { resource: tris, buffer: { type: "read-only-storage" } },
         ...sheet,
-        sheetFit,
+        sheetDepthTiles,
       },
-      compute: { entryPoint: "sheetDepthFit", params: engine.type({ lix: "local_invocation_index" }), workgroupSize: SHEET_DEPTH_GROUP, code: SHEET_DEPTH_FIT },
+      compute: { entryPoint: "sheetDepthTile", params: engine.type({ gid: "global_invocation_id", lix: "local_invocation_index" }), workgroupSize: SHEET_DEPTH_GROUP, code: SHEET_DEPTH_TILE },
     });
-    const depthHistogram = engine.compute({
-      label: "sheetDepthHistogram",
-      includes: [TARGET_POINT, SHEET_SAMPLE, SHEET_DEPTH_POINT],
-      resources: {
-        counts,
-        params: surface.params,
-        nearTri: surface.nearTri,
-        targetVerts: surface.targetVerts,
-        targetTris: surface.targetTris,
-        verts: { resource: verts, buffer: { type: "read-only-storage" } },
-        tris: { resource: tris, buffer: { type: "read-only-storage" } },
-        ...sheet,
-        sheetFitSums,
-      },
-      compute: { entryPoint: "sheetDepthHistogram", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_DEPTH_HISTOGRAM },
-    });
-    const depthMedian = engine.compute({
-      label: "sheetDepthMedian",
-      resources: { sheetFitSums, sheetFit },
-      compute: { entryPoint: "sheetDepthMedian", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_DEPTH_MEDIAN },
+    const depthFinalize = engine.compute({
+      label: "sheetDepthFinalize",
+      resources: { sheetDepthTiles, sheetFit },
+      compute: { entryPoint: "sheetDepthFinalize", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_DEPTH_FINALIZE },
     });
 
     const varyings = engine.type({
@@ -1080,7 +1153,7 @@ export class Renderer {
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthReset, depthFit, depthHistogram, depthMedian, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthTile, depthFinalize, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1140,6 +1213,11 @@ export class Renderer {
   /** Przekształcenie tekstury celu do barw rzutów z ostatniego przeliczenia (pomiar w testach). */
   async readSheetFit(): Promise<{ scale: Vec3; offset: Vec3 }> {
     return (await this.sheet.fit.readback({ dropIfBusy: false })) as { scale: Vec3; offset: Vec3 };
+  }
+
+  /** Proste głębi obrazu na kafel z ostatniego przeliczenia: (a, b, rozrzut, w) na rzut i kafel (pomiar w testach). */
+  async readDepthTiles(): Promise<number[][]> {
+    return (await this.sheet.depthTiles.readback({ dropIfBusy: false })) as number[][];
   }
 
   /** Arkusz jest wgrany dla bieżącego celu. */
@@ -1235,15 +1313,9 @@ export class Renderer {
           );
         }
         encoder.compute({ label: "sheetFit" }, (pass) => {
-          // Głębia obrazu do folii: dopasowanie na wszystkich próbkach, potem rundy z odpornym rozrzutem (mediana reszt) bez
-          // odstających; barwy już z testem głębi.
-          pass.run(this.sheet.depthReset, { workgroups: [1, 1, 1] });
-          pass.run(this.sheet.depthFit, { workgroups: [1, 1, 1] });
-          for (let round = 0; round < SHEET_DEPTH_ROUNDS; round++) {
-            pass.run(this.sheet.depthHistogram, { indirectBuffer: this.sheet.triDispatch });
-            pass.run(this.sheet.depthMedian, { workgroups: [1, 1, 1] });
-            pass.run(this.sheet.depthFit, { workgroups: [1, 1, 1] });
-          }
+          // Głębia obrazu do celu na kafel (grupa na kafel), wypełnienie pustych i rozrzut; barwy już z testem głębi.
+          pass.run(this.sheet.depthTile, { workgroups: [SHEET_VIEWS * SHEET_DEPTH_TILES * SHEET_DEPTH_TILES, 1, 1] });
+          pass.run(this.sheet.depthFinalize, { workgroups: [1, 1, 1] });
           pass.run(this.sheet.fitSample, { indirectBuffer: this.sheet.triDispatch });
           pass.run(this.sheet.fitFinalize, { workgroups: [1, 1, 1] });
         });

@@ -1,12 +1,15 @@
-// Dopasowanie głębi obrazu do folii i test zgodności głębi rzutu na sferze o znanym wyniku (cel i tekstura jak w
-// sheetFit.ts). Folia leży w całości w wycinku, więc rzut bierze piksel i głębię punktu folii; głębia obrazu jest
-// afiniczna w głębokości sfery folii o promieniu ρ (średnia odległość wierzchołków od środka), więc dopasowanie
-// odzyskuje a i b dokładnie, z błędem Surface Nets. Łata obrazu z głębią bliżej o 0.1 i innym kolorem odpada w drugim
-// przebiegu dopasowania i z rzutu: dopasowanie barw odzyskuje A i B jak bez łaty. Bez głębi ta sama łata je
-// przesuwa (kontrola, że test jest czuły).
+// Dopasowanie głębi obrazu do celu na kafel i test zgodności głębi rzutu na sferze o znanym wyniku (cel i tekstura jak
+// w sheetFit.ts). Głębia obrazu v liczona z sfery celu R: v = 0.5 + z / (2R), więc głębia widocznej powierzchni
+// d = −z = a·v + b z a = −2R, b = R dokładnie.
+// A. Głębia afiniczna: każdy dopasowany kafel daje a i b.
+// B. Głębia wygięta, v += BEND · (r/R)² (jedna prosta jej nie łapie), i cienki pas przez sferę z głębią bliżej o BAND_DEPTH i
+//    kolorem magenty, jak rondo kapelusza z twarzą z obrazu. Kafle wchłaniają wygięcie (mały rozrzut), a pas wypada:
+//    z rzutu (punkty folii w pasie odrzucone w trybie depth, poza pasem nie) i z dopasowania barw (A i B jak bez pasa).
+//    Bez głębi ten sam pas przesuwa barwy (kontrola, że test jest czuły).
 import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
+import { heat } from "../src/palette";
 import { Renderer } from "../src/renderer";
 
 Object.assign(globalThis, globals);
@@ -54,42 +57,48 @@ function texture() {
 }
 
 /**
- * Rzut z przodu 512²: 200 px na jednostkę, środek kadru w (0, 0); poza sferą r + s przezroczysty. Głębia obrazu
- * to v = 0.5 + z / (2ρ), z głębokość sfery folii ku kamerze, więc d = −z = a·v + b z a = −2ρ, b = ρ. Kolor jak w
- * sheetFit.ts: piksel na wysokości y ma kolor celu na wysokości y·r/(r + s). Łata (x > PATCH, y > PATCH) ma kolor magenty i głębię bliżej o 0.1.
+ * Rzut z przodu 512²: 200 px na jednostkę, środek kadru w (0, 0); poza sferą r + s przezroczysty. Kolor jak w
+ * sheetFit.ts: piksel na wysokości y ma kolor celu na wysokości y·r/(r + s). Głębia v z sfery celu, z wygięciem bend;
+ * w pasie |y − BAND_Y| < BAND_HALF kolor magenty i głębia bliżej o BAND_DEPTH (v większe o BAND_DEPTH / 2R).
  */
 const SIZE = 512;
 const SCALE = 200;
-const PATCH = 0.12;
-function sheet(a: Vec3, b: Vec3, s: number, radius: number) {
+const BAND_Y = 0.15;
+const BAND_HALF = 0.02;
+const BAND_DEPTH = 0.04;
+const BEND = 0.05;
+function sheet(a: Vec3, b: Vec3, s: number, bend: number, band: boolean) {
   const data = new Uint8Array(4 * SIZE * SIZE);
   const depth = new Float32Array(SIZE * SIZE);
   for (let py = 0; py < SIZE; py++) {
     for (let px = 0; px < SIZE; px++) {
       const x = (px + 0.5 - SIZE / 2) / SCALE;
       const y = (SIZE / 2 - py - 0.5) / SCALE;
-      const z = Math.sqrt(Math.max(radius ** 2 - x * x - y * y, 0));
-      const patch = x > PATCH && y > PATCH;
-      depth[py * SIZE + px] = 0.5 + z / (2 * radius) + (patch ? 0.1 : 0);
+      const r2 = Math.min(x * x + y * y, R * R);
+      const z = Math.sqrt(R * R - r2);
+      const inBand = band && Math.abs(y - BAND_Y) < BAND_HALF;
+      depth[py * SIZE + px] = 0.5 + z / (2 * R) + bend * (r2 / (R * R)) + (inBand ? BAND_DEPTH / (2 * R) : 0);
       if (Math.hypot(x, y) > R + s + 0.05) continue;
       const t = T((1 - (y * R) / (R + s) / R) / 2);
-      const c = patch ? [1, 0, 1] : [a[0] * t[0] + b[0], a[1] * t[1] + b[1], a[2] * t[2] + b[2]];
+      const c = inBand ? [1, 0, 1] : [a[0] * t[0] + b[0], a[1] * t[1] + b[1], a[2] * t[2] + b[2]];
       data.set([byte(c[0]!), byte(c[1]!), byte(c[2]!), 255], 4 * (py * SIZE + px));
     }
   }
   return { image: { width: SIZE, height: SIZE, data }, depth: { width: SIZE, height: SIZE, data: depth } };
 }
 
+const RENDER = 512;
 const sw = await createEngine();
 const renderer = await Renderer.create(sw, null, "rgba8unorm");
-const color = sw.device.createTexture({ size: [256, 256], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT });
+const color = sw.device.createTexture({ size: [RENDER, RENDER], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
 const mesh = sphere(128, 64);
 sw.loadTarget(mesh);
-// Bez upraszczania: środki dużych trójkątów QEM leżą pod sferą r + s i przesuwają prostą o kilka procent.
-sw.setSimplify(false);
 renderer.setAppearance({ uvs: mesh.uvs, image: texture() });
-renderer.view.foil = "sheet";
+renderer.view.active = "foil";
+renderer.view.target = "hidden";
 const view = { right: [1, 0, 0] as Vec3, scale: SCALE, forward: [0, 0, -1] as Vec3, enabled: 1, pixel: [SIZE / 2, SIZE / 2] as [number, number], plane: [0, 0] as [number, number], depth: 1, distance: 0 };
+const camera = new OrbitCamera();
+[camera.yaw, camera.pitch, camera.distance] = [0, 0, 3.2];
 
 let failed = 0;
 const check = (ok: boolean, text: string) => {
@@ -97,35 +106,77 @@ const check = (ok: boolean, text: string) => {
   if (!ok) failed++;
 };
 const fmt = (v: number[]) => v.map((x) => x.toFixed(3)).join(", ");
+const median = (v: number[]) => [...v].sort((p, q) => p - q)[v.length >> 1]!;
 const a: Vec3 = [0.5, 1.5, 0.8];
 const b: Vec3 = [0.1, -0.2, 0.05];
+
+async function shot() {
+  renderer.render(color, camera, mesh.indices.length / 3);
+  const buffer = sw.device.createBuffer({ size: RENDER * RENDER * 4, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+  const encoder = sw.device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture: color }, { buffer, bytesPerRow: RENDER * 4 }, [RENDER, RENDER]);
+  sw.device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const px = new Uint8Array(buffer.getMappedRange().slice(0));
+  buffer.unmap();
+  return px;
+}
+/** Wartość heat (niezgodność / 2) piksela renderu trybu depth: najbliższy kierunkiem kolor palety. */
+function heatAt(px: Uint8Array, p: Vec3) {
+  const m = camera.viewProj(1);
+  const c = [0, 1, 2, 3].map((r) => m[0]![r]! * p[0] + m[1]![r]! * p[1] + m[2]![r]! * p[2] + m[3]![r]!);
+  const [x, y] = [Math.floor(((c[0]! / c[3]! + 1) / 2) * RENDER), Math.floor(((1 - c[1]! / c[3]!) / 2) * RENDER)];
+  const rgb = [0, 1, 2].map((k) => px[4 * (y * RENDER + x) + k]!);
+  const norm = Math.hypot(...rgb) || 1;
+  let [best, at] = [-2, 0];
+  for (let i = 0; i <= 100; i++) {
+    const h = heat(i / 100);
+    const dot = (h[0] * rgb[0]! + h[1] * rgb[1]! + h[2] * rgb[2]!) / (norm * Math.hypot(...h));
+    if (dot > best) [best, at] = [dot, i / 100];
+  }
+  return at;
+}
 
 for (const res of [64, 96, 128]) {
   const foil = await sw.buildFoil(res);
   renderer.foilChanged();
   const s = Math.max(foil.skin, 0.6 * foil.h);
-  const { positions } = await sw.readFoil();
-  let sum = 0;
-  for (let i = 0; i < positions.length; i += 3) sum += Math.hypot(positions[i]!, positions[i + 1]!, positions[i + 2]!);
-  const radius = sum / (positions.length / 3);
-  const { image, depth } = sheet(a, b, s, radius);
-  // Z głębią: prosta z drugiego przebiegu (bez łaty), łata wyłączona z rzutu, więc barwy jak bez niej.
+  // A. Afinicznie: proste kafli.
+  {
+    const { image, depth } = sheet(a, b, s, 0, false);
+    renderer.setSheet({ image, views: [view], depth });
+    renderer.view.foil = "sheet";
+    renderer.render(color, camera, mesh.indices.length / 3);
+    const tiles = (await renderer.readDepthTiles()).filter((t) => t[3] === 1);
+    const aErr = median(tiles.map((t) => Math.abs(t[0]! / (-2 * R) - 1)));
+    const bErr = median(tiles.map((t) => Math.abs(t[1]! - R)));
+    const fit = (await renderer.readSheetFit()) as { scale: Vec3; offset: Vec3; depthSpread: Vec3 };
+    check(tiles.length > 20 && aErr < 0.01 && bErr < 0.005 && fit.depthSpread[0] < 0.002, `res ${res} głębia afiniczna: ${tiles.length} kafli, a błąd ${(100 * aErr).toFixed(2)} %, b błąd ${bErr.toFixed(4)} (mediany), rozrzut ${fit.depthSpread[0].toFixed(4)}`);
+  }
+  // B. Wygięcie i pas.
+  const { image, depth } = sheet(a, b, s, BEND, true);
   renderer.setSheet({ image, views: [view], depth });
-  renderer.render(color, new OrbitCamera(), mesh.indices.length / 3);
-  const fit = (await renderer.readSheetFit()) as { scale: Vec3; offset: Vec3; depthScale: Vec3; depthOffset: Vec3; depthSpread: Vec3 };
-  const [da, db, spread] = [fit.depthScale[0], fit.depthOffset[0], fit.depthSpread[0]];
-  const aErr = Math.abs(da / (-2 * radius) - 1);
-  const bErr = Math.abs(db - radius);
-  check(aErr < 0.03 && bErr < 0.01 && spread > 0 && spread < 0.01, `res ${res} głębia: a ${da.toFixed(4)} (błąd ${(100 * aErr).toFixed(2)} %), b ${db.toFixed(4)} (błąd ${bErr.toFixed(4)}), rozrzut ${spread.toFixed(4)}`);
+  renderer.view.foil = "depth";
+  const px = await shot();
+  const fit = (await renderer.readSheetFit()) as { scale: Vec3; offset: Vec3; depthSpread: Vec3 };
+  // Punkty folii na sferze R + s: w pasie i poza nim (co najmniej 0.06 od pasa), w środku tarczy.
+  const at = (x: number, y: number): Vec3 => [x, y, Math.sqrt((R + s) ** 2 - x * x - y * y)];
+  const xs = [-0.3, -0.15, 0, 0.15, 0.3];
+  const inside = xs.map((x) => heatAt(px, at(x, BAND_Y)));
+  const outside = [-0.3, -0.15, 0, 0.3].flatMap((y) => xs.map((x) => heatAt(px, at(x, y))));
+  // Odrzucone: niezgodność ≥ 1.5 tolerancji, czyli heat ≥ 0.75.
+  const rejectedIn = inside.filter((t) => t >= 0.75).length;
+  const rejectedOut = outside.filter((t) => t >= 0.5).length;
+  check(rejectedIn === inside.length && rejectedOut === 0 && fit.depthSpread[0] < 0.003, `res ${res} wygięcie ${BEND} i pas bliżej o ${BAND_DEPTH}: w pasie odrzucone ${rejectedIn}/${inside.length}, poza pasem ponad tolerancję ${rejectedOut}/${outside.length} (heat do ${Math.max(...outside).toFixed(2)}), rozrzut ${fit.depthSpread[0].toFixed(4)}`);
   const scaleErr = Math.max(...fit.scale.map((x, k) => Math.abs(x / a[k]! - 1)));
   const offsetErr = Math.max(...fit.offset.map((x, k) => Math.abs(x - b[k]!)));
   check(scaleErr < 0.03 && offsetErr < 0.01, `res ${res} barwy z głębią: skala [${fmt(fit.scale)}] (błąd ${(100 * scaleErr).toFixed(2)} %), przesunięcie [${fmt(fit.offset)}] (błąd ${offsetErr.toFixed(4)})`);
-  // Kontrola: bez głębi łata wchodzi do dopasowania barw i je przesuwa.
+  // Kontrola: bez głębi pas wchodzi do dopasowania barw i je przesuwa.
   renderer.setSheet({ image, views: [view] });
-  renderer.render(color, new OrbitCamera(), mesh.indices.length / 3);
+  renderer.render(color, camera, mesh.indices.length / 3);
   const plain = await renderer.readSheetFit();
   const plainErr = Math.max(...plain.offset.map((x, k) => Math.abs(x - b[k]!)), ...plain.scale.map((x, k) => Math.abs(x / a[k]! - 1)));
-  check(plainErr > 0.03, `res ${res} barwy bez głębi (kontrola, łata w dopasowaniu): skala [${fmt(plain.scale)}], przesunięcie [${fmt(plain.offset)}] (błąd ${plainErr.toFixed(3)})`);
+  check(plainErr > 0.03, `res ${res} barwy bez głębi (kontrola, pas w dopasowaniu): skala [${fmt(plain.scale)}], przesunięcie [${fmt(plain.offset)}] (błąd ${plainErr.toFixed(3)})`);
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);
