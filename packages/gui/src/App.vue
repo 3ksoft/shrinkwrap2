@@ -8,6 +8,7 @@ import CoverHistogram from "./CoverHistogram.vue";
 import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
 import { loadModel, parseModel, type TargetMesh } from "./mesh";
+import { foilToObj } from "./obj";
 import { Renderer } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
 import { registerSheet, type SheetSpec } from "./sheet";
@@ -18,6 +19,8 @@ type ModelEntry = { set: string; name: string; format: string; url: string; size
 const canvas = ref<HTMLCanvasElement>();
 const models = ref<ModelEntry[]>([]);
 const modelUrl = ref("");
+/** Nazwa wczytanego modelu (bez rozszerzenia) do nazwy pliku eksportu. */
+const modelName = ref("");
 const status = ref("starting…");
 const error = ref("");
 const sets = computed(() => [...new Set(models.value.map((m) => m.set))]);
@@ -134,6 +137,7 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
   if (!sw) return;
   error.value = "";
   status.value = `loading ${name}…`;
+  modelName.value = name.replace(/\.[^.]+$/, "");
   try {
     const mesh = await load();
     sw.loadTarget(mesh);
@@ -186,6 +190,18 @@ async function rebuildFoil() {
   } finally {
     building = false;
   }
+}
+
+/** Folia do pliku OBJ, pobieranego przez przeglądarkę. */
+async function exportObj() {
+  if (!sw || !foil.value) return;
+  const name = `${modelName.value || "foil"}-foil`;
+  const text = foilToObj(await sw.readFoil(), name);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([text], { type: "model/obj" }));
+  link.download = `${name}.obj`;
+  link.click();
+  URL.revokeObjectURL(link.href);
 }
 
 function pickModel() {
@@ -345,6 +361,7 @@ onUnmounted(() => {
       import
       <input type="file" accept=".glb,.ply" hidden @change="openFile" />
     </label>
+    <button :disabled="!foil" title="download the foil as Wavefront OBJ" @click="exportObj">export</button>
   </div>
   <div class="panel settings">
     <div class="title">foil build</div>

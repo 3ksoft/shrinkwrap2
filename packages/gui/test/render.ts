@@ -11,6 +11,7 @@ import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
 import { parseModel, type TargetMesh } from "../src/mesh";
+import { foilToObj } from "../src/obj";
 import { Renderer, type SelectMode } from "../src/renderer";
 
 Object.assign(globalThis, globals);
@@ -204,6 +205,28 @@ function checker(n: number, a: number[], b: number[]) {
   }
   // Po ponownym wczytaniu bez analizy folia jest jednolita: zaznaczanie porównuje id z tą budową.
   const current = await sw.buildFoil(96);
+  {
+    // OBJ: czworościan foremny o środku w zerze ma normalne wierzchołków równe znormalizowanym pozycjom,
+    // a ściany indeksy od 1; folia kapelusza wraca z pliku z tymi samymi V, F i χ, normalnymi na zewnątrz.
+    const tetra = { positions: new Float32Array([1, 1, 1, 1, -1, -1, -1, 1, -1, -1, -1, 1]), indices: new Uint32Array([0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]) };
+    const tetraObj = foilToObj(tetra, "tetra").split("\n");
+    const vn = tetraObj.filter((l) => l.startsWith("vn ")).map((l) => l.split(" ").slice(1).map(Number));
+    const tetraOk = vn.length === 4 && vn.every((n, v) => n.every((x, k) => Math.abs(x - tetra.positions[v * 3 + k]! / Math.sqrt(3)) < 1e-5)) && tetraObj.includes("f 1//1 2//2 3//3");
+    check(tetraOk, `OBJ czworościanu: normalne wierzchołków = pozycje / √3, ściany od 1`);
+    const obj = foilToObj(await sw.readFoil(), "hat-foil").split("\n");
+    const positions = obj.filter((l) => l.startsWith("v ")).map((l) => l.split(" ").slice(1).map(Number));
+    const normals = obj.filter((l) => l.startsWith("vn ")).map((l) => l.split(" ").slice(1).map(Number));
+    const faces = obj.filter((l) => l.startsWith("f ")).map((l) => l.split(" ").slice(1).map((x) => Number(x.split("//")[0])));
+    const edges = new Set(faces.flatMap((f) => [0, 1, 2].map((k) => [f[k]!, f[(k + 1) % 3]!].sort((x, y) => x - y).join())));
+    const inRange = faces.every((f) => f.every((i) => i >= 1 && i <= positions.length));
+    const center = [0, 1, 2].map((k) => positions.reduce((sum, p) => sum + p[k]!, 0) / positions.length);
+    const outward = normals.filter((n, v) => n.reduce((sum, x, k) => sum + x * (positions[v]![k]! - center[k]!), 0) > 0).length / normals.length;
+    const chi = positions.length - edges.size + faces.length;
+    check(
+      positions.length === current.vertCount && faces.length === current.triCount && chi === current.vertCount - current.edgeCount + current.triCount && inRange && outward > 0.9,
+      `OBJ folii: V ${positions.length}, F ${faces.length}, χ ${chi}, normalne na zewnątrz ${(100 * outward).toFixed(0)} %`,
+    );
+  }
   renderer.view.foil = "glass";
   const wrapped = await frame(3);
   check(wrapped.coverage > bare.coverage, `folia poszerza sylwetkę: ${(100 * bare.coverage).toFixed(1)}% → ${(100 * wrapped.coverage).toFixed(1)}%`);

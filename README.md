@@ -39,7 +39,7 @@ Stary `schema.ts` urósł do 2121 linii: parametry z 56 dostrojonymi defaultami,
 
 ### Odczyt z GPU
 
-1. **Odczyt jest małym rekordem pomiarowym.** `Stats`, `MudStats`. Geometrii nie czytamy nigdy. Renderer czyta bufory silnika bezpośrednio.
+1. **Odczyt jest małym rekordem pomiarowym.** `Stats`, `MudStats`. Geometrii nie czytamy, poza eksportem na żądanie użytkownika (`readFoil` → OBJ). Renderer czyta bufory silnika bezpośrednio.
 2. **GUI czyta ping-pongiem.** Kopia do stagingu jest kodowana w tym samym encoderze co krok, więc migawka to dokładnie stan po kroku, z numerem klatki. Stagingi rotują w pierścieniu (≥ 2). GUI pokazuje ostatnią zmapowaną migawkę i nigdy nie czeka na `mapAsync`. Migawki nie przepadają po cichu, jak przy `dropIfBusy`.
 3. **Czekanie na GPU jest tylko w testach.** Pętla zbieżności z odczytem w każdej rundzie (`floodChanges`) jest narzędziem pomiaru. W runtime zbieżność rozstrzyga GPU albo stała liczba rund.
 4. **Licznik wchodzi razem z testem, który go czyta.** Statystyki to pomiar, nie telemetria.

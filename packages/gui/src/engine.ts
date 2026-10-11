@@ -31,6 +31,7 @@ import {
   wideWorkgroups,
 } from "@shrinkwrap/engine";
 import type { TargetMesh } from "./mesh";
+import type { FoilMesh } from "./obj";
 
 export type ShrinkwrapEngine = Awaited<ReturnType<typeof createEngine>>;
 
@@ -484,6 +485,20 @@ export async function createEngine() {
         check: { ...check, minQuality: new Float32Array(new Uint32Array([check.minQuality]).buffer)[0]! },
         cover: (coverBins as number[]).map((a) => a / VIS_HIST_AREA_SCALE),
       } as FoilStats;
+    },
+
+    /**
+     * Siatka folii z ostatniego `buildFoil` (pozycje i trójkąty) do eksportu. Jedyny odczyt geometrii z GPU,
+     * na żądanie użytkownika.
+     */
+    async readFoil(): Promise<FoilMesh> {
+      const counts = (await resources.counts.readback({ dropIfBusy: false })) as { vertCount: number; triCount: number };
+      const verts = (await resources.verts.readback({ dropIfBusy: false, count: counts.vertCount })) as { pos: [number, number, number] }[];
+      const tris = (await resources.tris.readback({ dropIfBusy: false, count: counts.triCount })) as { a: number; b: number; c: number }[];
+      return {
+        positions: Float32Array.from(verts.flatMap((v) => v.pos)),
+        indices: Uint32Array.from(tris.flatMap((t) => [t.a, t.b, t.c])),
+      };
     },
 
     /** Sposób budowy powietrza błotka od następnego `buildFoil`. */
