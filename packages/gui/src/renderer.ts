@@ -53,8 +53,9 @@ const DRAW_ARGS_BYTES = 16;
  */
 const SHEET_DEPTH_RES = 1024;
 const SHEET_EXTENT = 1.1;
-/** Zwężenie maski rzutu w jednostkach modelu. */
-const SHEET_ERODE = 0.005;
+/** Rampa pokrycia rzutu po zwróceniu powierzchni do jego kamery (cos, `sheetCover`). */
+const SHEET_COVER_LO = 0.25;
+const SHEET_COVER_HI = 0.5;
 /** Zapas testu głębokości w jednostkach [0, 1], ok. 0.01 jednostki modelu. */
 const SHEET_DEPTH_BIAS = 0.005;
 /** Dopasowanie i test głębi obrazu (niżej, `SHEET_DEPTH_FIT`): sumy na rzut, wątki grupy, koszyki histogramu reszt, rundy,
@@ -151,15 +152,16 @@ fn targetPoint(p: vec3f) -> vec4f {
     return targetHit(p, &ids, &bary);
 }
 
-/** Normalna najbliższego trójkąta celu (jednostkowa, znak z nawinięcia); 0 bez trójkąta. */
+/**
+ * Gładka normalna celu w najbliższym punkcie: normalne wierzchołków (targetNormals, z pól trójkątów: vertexNormals)
+ * interpolowane barycentrykami. Płaska normalna trójkąta przeskakiwała przez próg pokrycia rzutu trójkąt po trójkącie
+ * i granica rzutu szła schodkami. 0 bez trójkąta.
+ */
 fn targetNormal(p: vec3f) -> vec3f {
     var ids = vec3u(0u);
     var bary = vec3f(0.0);
     if (targetHit(p, &ids, &bary).w == 0.0) { return vec3f(0.0); }
-    let a = unpack_target_vertex(targetVerts[ids.x]);
-    let b = unpack_target_vertex(targetVerts[ids.y]);
-    let c = unpack_target_vertex(targetVerts[ids.z]);
-    let n = cross(vec3f(b.x, b.y, b.z) - vec3f(a.x, a.y, a.z), vec3f(c.x, c.y, c.z) - vec3f(a.x, a.y, a.z));
+    let n = bary.x * targetNormals[ids.x].xyz + bary.y * targetNormals[ids.y].xyz + bary.z * targetNormals[ids.z].xyz;
     let l = length(n);
     return select(vec3f(0.0), n / l, l > 1e-20);
 }`;
@@ -223,18 +225,10 @@ fn sheetDepthMismatch(k: u32, world: vec3f, uv: vec2f) -> f32 {
     return abs(dot(world, view.forward) - predicted) / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
 }
 
-/** Piksel rzutu k w punkcie świata: kolor i maska wycinka zwężona o SHEET_ERODE (alfa ≥ 0.9 kryje). */
+/** Piksel rzutu k w punkcie świata: kolor i maska wycinka (alfa ≥ 0.6 kryje, poniżej 0.5 nie). */
 fn sheetTexel(k: u32, point: vec3f) -> vec4f {
-    let dims = vec2f(textureDimensions(sheetTexture));
-    let pixel = sheetUv(k, point) * dims;
-    let sample = textureSampleLevel(sheetTexture, sheetSampler, pixel / dims, 0.0);
-    let e = ${SHEET_ERODE} * sheetViews[k].scale;
-    let edge = min(
-        min(textureSampleLevel(sheetTexture, sheetSampler, (pixel + vec2f(e, 0.0)) / dims, 0.0).a,
-            textureSampleLevel(sheetTexture, sheetSampler, (pixel - vec2f(e, 0.0)) / dims, 0.0).a),
-        min(textureSampleLevel(sheetTexture, sheetSampler, (pixel + vec2f(0.0, e)) / dims, 0.0).a,
-            textureSampleLevel(sheetTexture, sheetSampler, (pixel - vec2f(0.0, e)) / dims, 0.0).a));
-    return vec4f(sample.rgb, smoothstep(0.9, 1.0, min(sample.a, edge)));
+    let sample = textureSampleLevel(sheetTexture, sheetSampler, sheetUv(k, point), 0.0);
+    return vec4f(sample.rgb, smoothstep(0.5, 0.6, sample.a));
 }
 
 /**
@@ -265,18 +259,20 @@ fn sheetSample(k: u32, world: vec3f, depthTest: bool) -> vec4f {
 }
 
 /**
- * Zwrócenie powierzchni do kamery rzutu k (cos): większe z normalnej folii (na zewnątrz) i normalnej najbliższego
- * trójkąta celu (bez znaku, bo nawinięcie trójkątów celu bywa niespójne; tylną stronę odrzuca test zasłaniania). Na
- * załamaniach folii (rondo beretu, brwi, palce) jej normalna jest pochylona, choć cel pod nią patrzy w kamerę, i rzut
- * gasł tam do tekstury Trellisa (ciemne pasma).
+ * Zwrócenie powierzchni do kamery rzutu k (cos) z gładkiej normalnej celu w najbliższym punkcie (bez znaku, bo
+ * nawinięcie trójkątów celu bywa niespójne; tylną stronę odrzuca test zasłaniania), a bez celu pod folią z normalnej
+ * folii (na zewnątrz). Normalna folii jest pochylona na jej załamaniach (rondo beretu, brwi, palce), choć cel pod nią
+ * patrzy w kamerę (rzut gasł tam do tekstury Trellisa), a na płaskich trójkątach po upraszczaniu stała, więc granica
+ * rzutu szła schodkami po trójkątach folii.
  */
 fn sheetFacing(k: u32, outward: vec3f, world: vec3f) -> f32 {
     let forward = sheetViews[k].forward;
-    return max(-dot(outward, forward), abs(dot(targetNormal(world), forward)));
+    let n = targetNormal(world);
+    return select(-dot(outward, forward), abs(dot(n, forward)), dot(n, n) > 0.0);
 }
 
 fn sheetCover(k: u32, outward: vec3f, world: vec3f) -> f32 {
-    return smoothstep(0.4, 0.7, sheetFacing(k, outward, world));
+    return smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, sheetFacing(k, outward, world));
 }`;
 
 /**
@@ -712,6 +708,7 @@ export class Renderer {
     private readonly surface: {
       colors: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       uvs: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
+      normals: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       texture: ReturnType<Sandblaster<typeof $.t>["texture"]>;
     },
   ) {}
@@ -769,6 +766,7 @@ export class Renderer {
       buffer: resources.targetGap.gpu,
     });
     const targetUvs = engine.buffer(engine.type("vec2f"), { label: "targetUvs", count: LIMITS.MAX_TARGET_VERTS });
+    const targetNormals = engine.buffer(engine.type("vec4f"), { label: "targetNormals", count: LIMITS.MAX_TARGET_VERTS });
     const baseColor = engine.texture({
       label: "baseColor",
       size: [1, 1],
@@ -827,6 +825,7 @@ export class Renderer {
       targetVerts: { resource: targetVerts, buffer: { type: "read-only-storage" } },
       targetTris: { resource: targetTris, buffer: { type: "read-only-storage" } },
       targetUvs: { resource: targetUvs, buffer: { type: "read-only-storage" } },
+      targetNormals: { resource: targetNormals, buffer: { type: "read-only-storage" } },
       baseColor,
       baseSampler,
     } as const;
@@ -878,6 +877,7 @@ export class Renderer {
         nearTri: surface.nearTri,
         targetVerts: surface.targetVerts,
         targetTris: surface.targetTris,
+        targetNormals: surface.targetNormals,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
         ...sheet,
@@ -894,6 +894,7 @@ export class Renderer {
         nearTri: surface.nearTri,
         targetVerts: surface.targetVerts,
         targetTris: surface.targetTris,
+        targetNormals: surface.targetNormals,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
         ...sheet,
@@ -1052,7 +1053,7 @@ export class Renderer {
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthReset, depthFit, depthHistogram, depthMedian, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: viewDepth }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthReset, depthFit, depthHistogram, depthMedian, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: viewDepth }, camera, { colors: targetColors, uvs: targetUvs, normals: targetNormals, texture: baseColor });
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1118,6 +1119,12 @@ export class Renderer {
   }
 
   /** Tekstura, gdy model ma UV i obraz; inaczej kolory wierzchołków; inaczej szarość. */
+  /** Normalne wierzchołków bieżącego celu (`vertexNormals`): pokrycie rzutu w `sheetFacing`. */
+  setTargetNormals(normals: Float32Array): void {
+    this.device.queue.writeBuffer(this.surface.normals.gpu, 0, normals);
+    if (this.sheetLoaded) this.sheetDirty = true;
+  }
+
   setAppearance({ colors, uvs, image }: Appearance): void {
     if (uvs && image) {
       this.device.queue.writeBuffer(this.surface.uvs.gpu, 0, uvs);

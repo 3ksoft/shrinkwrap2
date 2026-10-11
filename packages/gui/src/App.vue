@@ -7,7 +7,7 @@ import HelpPanel from "./HelpPanel.vue";
 import CoverHistogram from "./CoverHistogram.vue";
 import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
-import { loadModel, parseModel, type TargetMesh } from "./mesh";
+import { loadModel, parseModel, type TargetMesh, vertexNormals } from "./mesh";
 import { foilToObj } from "./obj";
 import { Renderer } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
@@ -93,6 +93,10 @@ watch(meshKind, (kind) => {
 });
 const ui = createUi();
 const sheetAvailable = ref(false);
+/** Podgląd obrazu rzutu w panelu budowy: wyrównany (ten, który rzut bierze) i oryginał sprzed wyrównania. */
+const sheetPreview = ref<{ image: string; original: string | null; size: string } | null>(null);
+const sheetOriginal = ref(false);
+const sheetLarge = ref(false);
 /** Tryby wyświetlania aktywnego obiektu; sheet i depth tylko z wgranym arkuszem. */
 const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
 const foil = ref<FoilStats | null>(null);
@@ -127,6 +131,8 @@ let frame = 0;
 /** Arkusz rzutów obok modelu: `<model>.sheet.json` z obrazem i obwiedniami sylwetek; brak to brak arkusza. */
 async function loadSheet(url: string | null, mesh: TargetMesh) {
   sheetAvailable.value = false;
+  if (sheetPreview.value) URL.revokeObjectURL(sheetPreview.value.image);
+  sheetPreview.value = null;
   renderer?.setSheet(null);
   if (!url || !renderer) return;
   const specUrl = url.replace(/\.(glb|ply)$/i, ".sheet.json");
@@ -140,8 +146,14 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   const depth = spec.depth
     ? { ...spec.depth, data: Float32Array.from(new Uint16Array(await (await fetch(new URL(spec.depth.file, base))).arrayBuffer()), (v) => v / 65535) }
     : undefined;
-  renderer.setSheet({ image: await createImageBitmap(blob), views: registerSheet(mesh.positions, spec), ...(depth ? { depth } : {}) });
+  const bitmap = await createImageBitmap(blob);
+  renderer.setSheet({ image: bitmap, views: registerSheet(mesh.positions, spec), ...(depth ? { depth } : {}) });
   sheetAvailable.value = true;
+  sheetPreview.value = {
+    image: URL.createObjectURL(blob),
+    original: spec.alignedFrom ? new URL(spec.alignedFrom.image, base).href : null,
+    size: `${bitmap.width}×${bitmap.height}${spec.depth ? " · depth" : ""}${spec.views[0]?.perspective ? " · perspective" : ""}`,
+  };
 }
 
 async function show(name: string, load: () => Promise<TargetMesh>, url: string | null = null) {
@@ -152,6 +164,7 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
   try {
     const mesh = await load();
     sw.loadTarget(mesh);
+    renderer?.setTargetNormals(vertexNormals(mesh.positions, mesh.indices));
     // Obraz dekoduje przeglądarka; zepsuta tekstura nie blokuje modelu, tylko daje szarość.
     const image = mesh.texture
       ? await createImageBitmap(new Blob([mesh.texture.bytes as BlobPart], { type: mesh.texture.mimeType })).catch(() => undefined)
@@ -433,6 +446,21 @@ onUnmounted(() => {
         <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
       </select>
     </label>
+    <template v-if="sheetPreview">
+      <div class="title" title="image projected onto the foil in the sheet display; click to enlarge">sheet</div>
+      <img
+        class="sheet-preview"
+        :class="{ large: sheetLarge }"
+        :src="sheetOriginal && sheetPreview.original ? sheetPreview.original : sheetPreview.image"
+        alt="sheet image"
+        @click="sheetLarge = !sheetLarge"
+      />
+      <div class="muted">{{ sheetPreview.size }}</div>
+      <label v-if="sheetPreview.original" title="show the image before it was bent to the model silhouette (preview only, the projection keeps the aligned one)">
+        original
+        <input v-model="sheetOriginal" type="checkbox" />
+      </label>
+    </template>
   </div>
   <div class="panel info">
     <div class="muted">{{ status }}</div>
@@ -546,6 +574,18 @@ svg circle.dot {
 .settings label {
   justify-content: space-between;
   gap: 12px;
+}
+/* Podgląd obrazu rzutu: przezroczystość na szachownicy, klik powiększa. */
+.sheet-preview {
+  width: 150px;
+  cursor: zoom-in;
+  border: 1px solid #2f3640;
+  border-radius: 4px;
+  background: repeating-conic-gradient(#20252c 0% 25%, #171b21 0% 50%) 50% / 16px 16px;
+}
+.sheet-preview.large {
+  width: 480px;
+  cursor: zoom-out;
 }
 /* Jak N-panel w Blenderze: informacje po prawej, pod nimi nic, gizmo w rogu. */
 .info {

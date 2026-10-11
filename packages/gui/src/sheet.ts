@@ -22,6 +22,8 @@ export interface SheetSpec {
   }[];
   /** Głębia względna obrazu (`assets/depth.ts`): uint16 LE, 0 najdalej, 65535 najbliżej, w siatce obrazu. */
   depth?: { file: string; width: number; height: number };
+  /** Obraz i głębia przed wyrównaniem do sylwetki modelu (`assets/align.ts`). */
+  alignedFrom?: { image: string; depth?: string };
 }
 
 /** Rekord `SheetView`: baza rzutu i odwzorowanie płaszczyzny rzutu na piksele arkusza. */

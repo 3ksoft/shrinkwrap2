@@ -116,6 +116,8 @@ export async function createEngine() {
     requiredFeatures: ["indirect-first-instance"],
     requiredLimits: {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+      // Programy rzutu arkusza czytają do 10 buforów storage (domyślnie 8).
+      maxStorageBuffersPerShaderStage: 10,
       maxBufferSize: adapter.limits.maxBufferSize,
     },
   });

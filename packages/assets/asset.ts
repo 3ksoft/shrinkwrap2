@@ -14,7 +14,7 @@
  *    po upscale (resztę koloru folii GUI bierze z tekstury celu), przy `34` arkusz.
  * 7. głębia względna obrazu rzutów (`depth.ts`, Depth Anything V2 Small) → `<obraz>_depth.bin`, wpis `depth` w
  *    `<name>.sheet.json`.
- * 8. obraz i głębia zgięte do sylwetki modelu w rzucie (`align.ts`) → `<name>_aligned.png`, `<name>_aligned_depth.bin`.
+ * 8. obraz i głębia zgięte do sylwetki modelu w rzucie, a wnętrze do jego tekstury (`align.ts`) → `<name>_aligned.png`, `<name>_aligned_depth.bin`.
  * Wyniki w out/<name>/; krok, którego plik istnieje, jest pomijany.
  *
  *   bun asset.ts --id patrolman
@@ -181,7 +181,8 @@ if (!specJson.depth) {
   console.log(`opis rzutów: głębia ${depthInfo.width}×${depthInfo.height} → ${spec}`);
 }
 
-// Obraz rzutów zgięty do sylwetki modelu (align.ts): proporcje modelu Trellisa różnią się od obrazu (palce, podeszwy).
+// Obraz rzutów zgięty do sylwetki modelu i wnętrzem do jego tekstury (align.ts): proporcje modelu Trellisa różnią się
+// od obrazu (palce, podeszwy), a szwy i mankiety leżą na nim gdzie indziej.
 const aligned = join(out, `${modelName}_aligned.png`);
 await step(aligned, "wyrównanie", () => {
   const proc = Bun.spawnSync(["bun", join(import.meta.dir, "align.ts"), spec, model]);

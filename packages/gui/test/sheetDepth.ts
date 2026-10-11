@@ -7,6 +7,7 @@
 import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
+import { vertexNormals } from "../src/mesh";
 import { Renderer } from "../src/renderer";
 
 Object.assign(globalThis, globals);
@@ -88,6 +89,7 @@ sw.loadTarget(mesh);
 // Bez upraszczania: środki dużych trójkątów QEM leżą pod sferą r + s i przesuwają prostą o kilka procent.
 sw.setSimplify(false);
 renderer.setAppearance({ uvs: mesh.uvs, image: texture() });
+renderer.setTargetNormals(vertexNormals(mesh.positions, mesh.indices));
 renderer.view.foil = "sheet";
 const view = { right: [1, 0, 0] as Vec3, scale: SCALE, forward: [0, 0, -1] as Vec3, enabled: 1, pixel: [SIZE / 2, SIZE / 2] as [number, number], plane: [0, 0] as [number, number], depth: 1, distance: 0 };
 

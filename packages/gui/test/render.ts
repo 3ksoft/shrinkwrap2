@@ -10,7 +10,7 @@ import { resolve } from "node:path";
 import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
-import { parseModel, type TargetMesh } from "../src/mesh";
+import { parseModel, type TargetMesh, vertexNormals } from "../src/mesh";
 import { foilToObj } from "../src/obj";
 import { Renderer, type SelectMode } from "../src/renderer";
 
@@ -36,6 +36,7 @@ function load(name: string): TargetMesh {
   drawn = mesh.indices.length / 3;
   sw.loadTarget(mesh);
   renderer.setAppearance(mesh.colors ? { colors: mesh.colors } : {});
+  renderer.setTargetNormals(vertexNormals(mesh.positions, mesh.indices));
   camera.reset();
   console.log(`model ${name}: ${mesh.positions.length / 3} wierzchołków, ${drawn} trójkątów, wczytanie ${(performance.now() - started).toFixed(0)} ms`);
   return mesh;

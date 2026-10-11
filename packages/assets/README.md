@@ -5,7 +5,7 @@ Postacie do shrinkwrapa: od opisu do modelu z rzutem frontu dla GUI. Wyniki w `o
 ```sh
 bun asset.ts --id agent_f                       # postać z CHARACTERS (prompts.ts), ujęcie z przodu
 bun asset.ts --id agent_f --trellis pixal3d     # ten sam wycinek przez Pixal3D (trellis.cpp 0.8), do porównań
-bun test/align.ts                               # wyrównanie siatką na maskach o znanym wyniku
+bun test/align.ts                               # wyrównanie siatką na maskach o znanym wyniku, przepływ na pasie (GPU)
 ```
 
 Łańcuch (`asset.ts`, krok z istniejącym plikiem jest pomijany):
@@ -16,6 +16,6 @@ bun test/align.ts                               # wyrównanie siatką na maskach
 4. Trellis (TRELLIS.2, trellis.cpp 0.5.3); Pixal3D wypadał gorzej;
 5. `sheet-spec.ts`: opis rzutu dla GUI (`<id>.sheet.json`);
 6. `depth.ts`: głębia względna (Depth Anything V2 Small) → `front_up_depth.bin`;
-7. `align.ts`: obraz i głębia zgięte do sylwetki modelu (`mesh2d.ts`) → `<id>_aligned.png`.
+7. `align.ts`: obraz i głębia zgięte do sylwetki modelu (`mesh2d.ts`), a wnętrze do tekstury Trellisa w tym samym rzucie przepływem optycznym (`flow.py`, RAFT z torchvision, uv i GPU jak Depth Pro, wagi w ~/Models/raft) → `<id>_aligned.png`.
 
 Opcjonalnie: `depth-pro.py` (Apple Depth Pro, uv i GPU w ~/Projects/laboratorium/ml-depth-pro) daje kąt widzenia ujęcia, a `perspective.ts` z tym kątem rejestrację perspektywiczną w `sheet.json`. Liczby i powody w README repozytorium (sekcja Rzut obrazu na folię).

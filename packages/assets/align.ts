@@ -9,12 +9,18 @@
  *    do najbliższego punktu brzegu celu i punkt brzegu celu do najbliższego wierzchołka brzegu; sama pierwsza strona
  *    nie wydłużała palców, bo czubek krótszego palca ma najbliższy brzeg celu z boku), krawędzie trzymają długość,
  *    trójkąty pole,
- * 4. wypiekanie: odkształcona siatka z UV z pozycji przed odkształceniem rysuje obraz i głębię od nowa →
+ * 4. wnętrze (bez `--silhouette`): szwy, mankiety i pasek leżą na modelu gdzie indziej niż na obrazie, a sylwetka tego
+ *    nie widzi. Tekstura Trellisa powstała z tego obrazu, więc przepływ (`flow.py`, RAFT) obrazu wypieczonego z bieżącej
+ *    siatki do tekstury celu w tym samym rzucie (`renderTexture`) mówi, gdzie co leży na modelu. FLOW_ROUNDS rund:
+ *    przepływ, potem ten sam PBD z wierzchołkami wnętrza ciągniętymi do punktu z przepływu (tylko ważny), brzeg dalej
+ *    do sylwetki,
+ * 5. wypiekanie: odkształcona siatka z UV z pozycji przed odkształceniem rysuje obraz i głębię od nowa →
  *    `<model>_aligned.png`, `<model>_aligned_depth.bin`; `sheet.json` wskazuje na nie, oryginały w `alignedFrom`.
  *
- *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb
+ *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb [--silhouette]
  */
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { parseModel } from "../gui/src/mesh";
 import { registerSheet, sheetPixel, type SheetSpec } from "../gui/src/sheet";
@@ -30,6 +36,11 @@ const EDGE = 0.3;
 const AREA = 0.3;
 const REACH = 48;
 const CELL = 8;
+/** Drugi etap: przepływ obrazu do tekstury celu (`flow.py`) ciągnie wierzchołki wnętrza siatki. */
+const FLOW_ITERATIONS = 400;
+const FLOW_PULL = 0.3;
+const FLOW_ROUNDS = 3;
+const FLOW_PROJECT = "~/Projects/laboratorium/ml-depth-pro";
 
 /** Trójkąty pokrywające środki pikseli w masce `out` (`w`×`h`, wartość 1). */
 export function rasterize(points: Vec2[], indices: ArrayLike<number>, w: number, h: number, out: Uint8Array) {
@@ -92,7 +103,14 @@ function nearest(points: Vec2[], ids: number[]) {
  * Siatka maski obrazu odkształcona do maski celu (obie `w`×`h`): pozycje przed (`rest`, UV wypiekania) i po (`x`),
  * liczba trójkątów odwróconych.
  */
-export function alignMesh(imageMask: Uint8Array, targetMask: Uint8Array, w: number, h: number) {
+/** Siatka obrazu: pozycje przed odkształceniem (`rest`) i po nim (`x`), w pikselach siatki pracy. */
+export interface Aligned { indices: ArrayLike<number>; boundary: boolean[]; rest: Vec2[]; x: Vec2[]; flipped: number; pulled: number }
+
+/**
+ * Siatka maski obrazu odkształcona do celu. Z `refine` drugi etap: siatka z `start`, a wierzchołki wnętrza ciągnięte
+ * dodatkowo do punktu z przepływu w ich pozycji (`flow`: float32 [3, h, w] z `flow.py`, tylko ważny).
+ */
+export function alignMesh(imageMask: Uint8Array, targetMask: Uint8Array, w: number, h: number, refine?: { start: Aligned; flow: Float32Array }): Aligned {
   // Brzeg celu: piksele maski z sąsiadem (4) spoza niej, punkt na granicy z nim (środek piksela przesunięty o pół
   // piksela ku sąsiadom spoza maski; ze środka siatka zostawała o piksel w środku).
   const targetEdge: Vec2[] = [];
@@ -105,8 +123,8 @@ export function alignMesh(imageMask: Uint8Array, targetMask: Uint8Array, w: numb
     }
   }
   const nearestTargetEdge = nearest(targetEdge, targetEdge.map((_, i) => i));
-  const mesh: Mesh2d = meshFromMask(imageMask, w, h, SPACING, 0.75);
-  const rest = mesh.points.map((p) => ({ ...p }));
+  const mesh: Mesh2d = refine ? { points: refine.start.x, indices: Array.from(refine.start.indices), boundary: refine.start.boundary } : meshFromMask(imageMask, w, h, SPACING, 0.75);
+  const rest = (refine?.start.rest ?? mesh.points).map((p) => ({ ...p }));
   const x = mesh.points.map((p) => ({ ...p }));
   const edgeSet = new Map<string, [number, number]>();
   for (let t = 0; t < mesh.indices.length; t += 3) {
@@ -123,7 +141,16 @@ export function alignMesh(imageMask: Uint8Array, targetMask: Uint8Array, w: numb
   const restArea = Array.from({ length: mesh.indices.length / 3 }, (_, k) => signedArea(rest, 3 * k));
   const boundaryIds = mesh.boundary.flatMap((b, i) => (b ? [i] : []));
   const goal = new Map<number, Vec2>();
-  for (let it = 0; it < ITERATIONS; it++) {
+  const inner = new Map<number, Vec2>();
+  if (refine) {
+    const plane = w * h;
+    x.forEach((p, i) => {
+      if (mesh.boundary[i]) return;
+      const k = Math.min(h - 1, Math.max(0, Math.floor(p.y))) * w + Math.min(w - 1, Math.max(0, Math.floor(p.x)));
+      if (refine.flow[2 * plane + k]! > 0.5) inner.set(i, { x: p.x + refine.flow[k]!, y: p.y + refine.flow[plane + k]! });
+    });
+  }
+  for (let it = 0; it < (refine ? FLOW_ITERATIONS : ITERATIONS); it++) {
     if (it % MATCH_EVERY === 0) {
       // Dopasowanie w obie strony: cel wierzchołka brzegu to średnia jego najbliższego punktu brzegu celu i punktów
       // brzegu celu, dla których on jest najbliższy.
@@ -148,6 +175,10 @@ export function alignMesh(imageMask: Uint8Array, targetMask: Uint8Array, w: numb
     for (const [i, g] of goal) {
       x[i]!.x += PULL * (g.x - x[i]!.x);
       x[i]!.y += PULL * (g.y - x[i]!.y);
+    }
+    for (const [i, g] of inner) {
+      x[i]!.x += FLOW_PULL * (g.x - x[i]!.x);
+      x[i]!.y += FLOW_PULL * (g.y - x[i]!.y);
     }
     for (const e of edges) {
       const [pa, pb] = [x[e.a]!, x[e.b]!];
@@ -174,14 +205,85 @@ export function alignMesh(imageMask: Uint8Array, targetMask: Uint8Array, w: numb
   }
   let flipped = 0;
   for (let t = 0; t < mesh.indices.length; t += 3) if (signedArea(x, t) <= 0) flipped++;
-  return { indices: mesh.indices, rest, x, flipped };
+  return { indices: mesh.indices, boundary: mesh.boundary, rest, x, flipped, pulled: inner.size };
 }
+
+/**
+ * Tekstura celu w rzucie: trójkąty w pikselach siatki `w`×`h` (`points`, `toward`: głębia ku kamerze, bliższy
+ * wygrywa), UV i tekstura RGB `tw`×`th` (najbliższy teksel) → RGBA, alfa 255 na celu.
+ */
+export function renderTexture(points: Vec2[], toward: ArrayLike<number>, indices: ArrayLike<number>, uvs: ArrayLike<number>, texture: Uint8Array, tw: number, th: number, w: number, h: number) {
+  const out = new Uint8Array(w * h * 4);
+  const depth = new Float32Array(w * h).fill(-Infinity);
+  for (let t = 0; t < indices.length; t += 3) {
+    const ids = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
+    const [a, b, c] = ids.map((i) => points[i]!) as [Vec2, Vec2, Vec2];
+    const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (Math.abs(area) < 1e-12) continue;
+    const [x0, x1] = [Math.max(0, Math.floor(Math.min(a.x, b.x, c.x))), Math.min(w - 1, Math.ceil(Math.max(a.x, b.x, c.x)))];
+    const [y0, y1] = [Math.max(0, Math.floor(Math.min(a.y, b.y, c.y))), Math.min(h - 1, Math.ceil(Math.max(a.y, b.y, c.y)))];
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const [px, py] = [x + 0.5, y + 0.5];
+        const wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+        const wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+        const wc = 1 - wa - wb;
+        if (wa < 0 || wb < 0 || wc < 0) continue;
+        const k = y * w + x;
+        const z = wa * toward[ids[0]!]! + wb * toward[ids[1]!]! + wc * toward[ids[2]!]!;
+        if (z <= depth[k]!) continue;
+        depth[k] = z;
+        const u = wa * uvs[2 * ids[0]!]! + wb * uvs[2 * ids[1]!]! + wc * uvs[2 * ids[2]!]!;
+        const v = wa * uvs[2 * ids[0]! + 1]! + wb * uvs[2 * ids[1]! + 1]! + wc * uvs[2 * ids[2]! + 1]!;
+        const texel = Math.min(th - 1, Math.max(0, Math.floor(v * th))) * tw + Math.min(tw - 1, Math.max(0, Math.floor(u * tw)));
+        out.set([texture[3 * texel]!, texture[3 * texel + 1]!, texture[3 * texel + 2]!, 255], 4 * k);
+      }
+    }
+  }
+  return out;
+}
+
+export interface FlowStats { valid: number; median: number; p95: number; scale: number }
+
+/** `flow.py` na dwóch obrazach RGBA `w`×`h`: przepływ float32 [3, h, w] i jego statystyki. */
+export function opticalFlow(image: Uint8Array, texture: Uint8Array, w: number, h: number) {
+  const dir = mkdtempSync(join(tmpdir(), "align-"));
+  const png = (name: string, data: Uint8Array) => {
+    Bun.spawnSync([MAGICK, "-size", `${w}x${h}`, "-depth", "8", "rgba:-", join(dir, name)], { stdin: data });
+    return join(dir, name);
+  };
+  const out = join(dir, "flow.bin");
+  const proc = Bun.spawnSync(["uv", "run", "-q", "--project", FLOW_PROJECT.replace("~", homedir()), "python", join(import.meta.dir, "flow.py"), png("image.png", image), png("texture.png", texture), out]);
+  if (proc.exitCode !== 0) throw new Error(`flow.py: ${proc.stderr.toString()}`);
+  const flow = new Float32Array(readFileSync(out).buffer.slice(0));
+  rmSync(dir, { recursive: true });
+  return { flow, stats: JSON.parse(proc.stdout.toString().trim().split("\n").at(-1)!) as FlowStats };
+}
+
+/**
+ * Rundy drugiego etapu: przepływ obrazu wypieczonego z bieżącej siatki (`rgba`, `W`×`H`) do tekstury celu w rzucie
+ * (`rendered`, RGBA `w`×`h`), potem `alignMesh` z `refine`. `log` dostaje statystyki przepływu przed każdą
+ * rundą i po ostatniej (runda FLOW_ROUNDS to przepływ resztkowy).
+ */
+export function refineByFlow(imageMask: Uint8Array, targetMask: Uint8Array, w: number, h: number, aligned: Aligned, rgba: Float32Array, W: number, H: number, rendered: Uint8Array, log: (round: number, a: Aligned, stats: FlowStats) => void) {
+  for (let round = 0; ; round++) {
+    const { flow, stats } = opticalFlow(bakeRgba(aligned, w, h, rgba, W, H), rendered, w, h);
+    log(round, aligned, stats);
+    if (round === FLOW_ROUNDS) return aligned;
+    aligned = alignMesh(imageMask, targetMask, w, h, { start: aligned, flow });
+  }
+}
+
+/** Siatka wypieczona do RGBA 8 bit w siatce pracy. */
+export const bakeRgba = (aligned: Aligned, w: number, h: number, rgba: Float32Array, W: number, H: number) =>
+  Uint8Array.from(bake(aligned, w, h, rgba, W, H, 4, w, h, [0, 0, 0, 0]), (v) => Math.round(Math.min(Math.max(v, 0), 255)));
+export const formatFlow = (s: FlowStats) => `przepływ do tekstury mediana ${s.median.toFixed(2)} px, p95 ${s.p95.toFixed(2)} px (ważny na ${(100 * s.valid).toFixed(0)} % obrazu${s.scale < 1 ? `, w ${s.scale} rozdzielczości` : ""})`;
 
 /**
  * Wypiekanie w siatce `ow`×`oh`: trójkąty odkształconej siatki (pozycje `x` w siatce pracy `w`×`h`), piksel bierze
  * dwuliniowo wartość źródła `sw`×`sh` w punkcie z pozycji przed odkształceniem; poza siatką `empty`.
  */
-export function bake(aligned: ReturnType<typeof alignMesh>, w: number, h: number, source: Float32Array, sw: number, sh: number, channels: number, ow: number, oh: number, empty: number[]) {
+export function bake(aligned: Aligned, w: number, h: number, source: Float32Array, sw: number, sh: number, channels: number, ow: number, oh: number, empty: number[]) {
   const { indices, rest, x } = aligned;
   const out = new Float32Array(ow * oh * channels);
   for (let i = 0; i < ow * oh; i++) for (let c = 0; c < channels; c++) out[i * channels + c] = empty[c]!;
@@ -220,7 +322,8 @@ export function bake(aligned: ReturnType<typeof alignMesh>, w: number, h: number
 }
 
 if (import.meta.main) {
-  const [specPath, modelPath] = process.argv.slice(2);
+  const [specPath, modelPath] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
+  const silhouetteOnly = process.argv.includes("--silhouette");
   if (!specPath || !modelPath) throw new Error("podaj sheet.json i model");
   const dir = dirname(specPath);
   const spec = JSON.parse(readFileSync(specPath, "utf8")) as SheetSpec & { alignedFrom?: { image: string; depth?: string } };
@@ -244,16 +347,35 @@ if (import.meta.main) {
   const targetMask = new Uint8Array(w * h);
   rasterize(targetPoints, model.indices, w, h, targetMask);
   console.log(`przed: ${formatCoverage(coverage(imageMask, targetMask))}`);
-  const started = performance.now();
-  const aligned = alignMesh(imageMask, targetMask, w, h);
-  const meshMask = new Uint8Array(w * h);
-  rasterize(aligned.x, aligned.indices, w, h, meshMask);
-  console.log(`po: ${formatCoverage(coverage(meshMask, targetMask))} · siatka ${aligned.x.length} wierzchołków, ${aligned.indices.length / 3} trójkątów, odwrócone ${aligned.flipped}, ${((performance.now() - started) / 1000).toFixed(1)} s`);
+  const report = (label: string, a: Aligned, started: number) => {
+    const meshMask = new Uint8Array(w * h);
+    rasterize(a.x, a.indices, w, h, meshMask);
+    console.log(`${label}: ${formatCoverage(coverage(meshMask, targetMask))} · siatka ${a.x.length} wierzchołków, ${a.indices.length / 3} trójkątów, odwrócone ${a.flipped}, ${((performance.now() - started) / 1000).toFixed(1)} s`);
+  };
+  let started = performance.now();
+  let aligned = alignMesh(imageMask, targetMask, w, h);
+  report("po sylwetce", aligned, started);
+  const rgba = Float32Array.from(new Uint8Array(run(join(dir, sourceImage), "-depth", "8", "rgba:-")));
+
+  // Wnętrze: szwy, mankiety i pasek leżą na modelu gdzie indziej niż na obrazie, a sylwetka tego nie widzi. Tekstura
+  // Trellisa powstała z tego obrazu, więc przepływ obrazu do niej w tym samym rzucie mówi, gdzie co leży na modelu.
+  if (!silhouetteOnly && model.uvs && model.texture) {
+    const ext = model.texture.mimeType.split("/")[1]!;
+    const [tw, th] = Bun.spawnSync([MAGICK, "identify", "-format", "%w %h", `${ext}:-`], { stdin: model.texture.bytes }).stdout.toString().split(" ").map(Number) as [number, number];
+    const texture = new Uint8Array(Bun.spawnSync([MAGICK, `${ext}:-`, "-depth", "8", "rgb:-"], { stdin: model.texture.bytes }).stdout);
+    const toward = Float32Array.from({ length: model.positions.length / 3 }, (_, i) =>
+      -(model.positions[3 * i]! * view.forward[0] + model.positions[3 * i + 1]! * view.forward[1] + model.positions[3 * i + 2]! * view.forward[2]));
+    const rendered = renderTexture(targetPoints, toward, model.indices, model.uvs, texture, tw, th, w, h);
+    aligned = refineByFlow(imageMask, targetMask, w, h, aligned, rgba, W, H, rendered, (round, a, stats) => {
+      if (round > 0) report(`po rundzie ${round} (${a.pulled} wierzchołków wnętrza)`, a, started);
+      console.log(`${round < FLOW_ROUNDS ? "" : "reszta: "}${formatFlow(stats)}`);
+      started = performance.now();
+    });
+  }
 
   // Nazwy od modelu: ten sam obraz wyrównuje się inaczej do każdego modelu (TRELLIS.2, Pixal3D).
   const stem = basename(specPath, ".sheet.json");
   const alignedImage = `${stem}_aligned.png`;
-  const rgba = Float32Array.from(new Uint8Array(run(join(dir, sourceImage), "-depth", "8", "rgba:-")));
   const baked = bake(aligned, w, h, rgba, W, H, 4, W, H, [0, 0, 0, 0]);
   Bun.spawnSync([MAGICK, "-size", `${W}x${H}`, "-depth", "8", "rgba:-", join(dir, alignedImage)], { stdin: Uint8Array.from(baked, (v) => Math.round(Math.min(Math.max(v, 0), 255))) });
   let depth = spec.depth;
