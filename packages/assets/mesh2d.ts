@@ -41,32 +41,48 @@ function distToSegmentSquared(p: Vec2, a: Vec2, b: Vec2): number {
   return ex * ex + ey * ey;
 }
 
-/** Obrysy maski (1 = pełne) po krawędziach pikseli: zewnętrzne CCW (pole > 0), dziury CW. */
+/**
+ * Obrysy maski (1 = pełne) po krawędziach pikseli: zewnętrzne CCW (pole > 0), dziury CW. Krawędź idzie z pełnym pikselem
+ * po prawej (w osiach obrazu); kierunki 0 = +x, 1 = +y, 2 = −x, 3 = −y. W wierzchołku, w którym dwa pełne piksele
+ * stykają się tylko rogiem, zaczynają się dwie krawędzie: obrys skręca wtedy w stronę bieżącego piksela (piksele po
+ * przekątnej to osobne obrysy). Mapa jednej krawędzi na wierzchołek gubiła tam drugą i rwała obrys: włosy z wieloma
+ * stykami po przekątnej wypadały z siatki razem z całą głową.
+ */
 export function bitmapToPolygons(mask: Uint8Array, W: number, H: number): Vec2[][] {
   const full = (x: number, y: number) => x >= 0 && y >= 0 && x < W && y < H && mask[y * W + x] !== 0;
-  const nextEdge = new Map<number, number>();
   const key = (x: number, y: number) => y * (W + 1) + x;
+  const STEP = [[1, 0], [0, 1], [-1, 0], [0, -1]] as const;
+  // Wychodzące krawędzie wierzchołka: bit kierunku.
+  const out = new Map<number, number>();
+  const add = (x: number, y: number, dir: number) => out.set(key(x, y), (out.get(key(x, y)) ?? 0) | (1 << dir));
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       if (!full(x, y)) continue;
-      if (!full(x, y - 1)) nextEdge.set(key(x, y), key(x + 1, y));
-      if (!full(x + 1, y)) nextEdge.set(key(x + 1, y), key(x + 1, y + 1));
-      if (!full(x, y + 1)) nextEdge.set(key(x + 1, y + 1), key(x, y + 1));
-      if (!full(x - 1, y)) nextEdge.set(key(x, y + 1), key(x, y));
+      if (!full(x, y - 1)) add(x, y, 0);
+      if (!full(x + 1, y)) add(x + 1, y, 1);
+      if (!full(x, y + 1)) add(x + 1, y + 1, 2);
+      if (!full(x - 1, y)) add(x, y + 1, 3);
     }
   }
   const polygons: Vec2[][] = [];
-  const visited = new Set<number>();
-  for (const start of nextEdge.keys()) {
-    if (visited.has(start)) continue;
-    const poly: Vec2[] = [];
-    let at: number | undefined = start;
-    while (at !== undefined && !visited.has(at)) {
-      visited.add(at);
-      poly.push({ x: at % (W + 1), y: Math.floor(at / (W + 1)) });
-      at = nextEdge.get(at);
+  for (const [start, bits] of out) {
+    for (let first = 0; first < 4; first++) {
+      if (!(bits & (1 << first)) || !((out.get(start) ?? 0) & (1 << first))) continue;
+      const poly: Vec2[] = [];
+      let [at, dir] = [start, first];
+      for (;;) {
+        out.set(at, out.get(at)! & ~(1 << dir));
+        const [x, y] = [at % (W + 1), Math.floor(at / (W + 1))];
+        poly.push({ x, y });
+        at = key(x + STEP[dir]![0], y + STEP[dir]![1]);
+        const left = out.get(at) ?? 0;
+        // Skręt w stronę piksela (w prawo w osiach obrazu), prosto, w lewo.
+        const next = [(dir + 1) % 4, dir, (dir + 3) % 4].find((d) => left & (1 << d));
+        if (next === undefined) break;
+        dir = next;
+      }
+      if (poly.length >= 3) polygons.push(poly);
     }
-    if (poly.length >= 3) polygons.push(poly);
   }
   return polygons;
 }

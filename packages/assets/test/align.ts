@@ -6,6 +6,7 @@
 // (więzy krawędzi i pól trzymają rozmiar trójkątów, więc mogłoby zostać przy brzegu; wychodzi ×1.056–1.058 w każdym pasie).
 // Przepływ (`refineByFlow`, RAFT na GPU przez uv): ta sama sylwetka, a pas w teksturze celu niżej o SHIFT px, w innych
 // barwach i rozmyty. Środek pasa w wypieczonym obrazie ma wylądować na środku pasa tekstury, obrys zostać na celu.
+import { bitmapToPolygons, meshFromMask } from "../mesh2d";
 import { alignMesh, bakeRgba, coverage, formatFlow, rasterize, refineByFlow, regularizeFlow, symmetryAxis } from "../align";
 
 const S = 1024;
@@ -100,8 +101,9 @@ for (const c of [
   const mask = new Uint8Array(S * S);
   rasterize(a.x, a.indices, S, S, mask);
   const cov = coverage(mask, image);
-  // Przy braku pamięci GPU flow.py liczy w połowie rozdzielczości: pas przesuwa się wtedy o ok. 2.3 px za mało.
-  const tolerance = scale < 1 ? 2.5 : 1.5;
+  // Rozmycie przepływu (6 px) skraca przesunięcie o ok. 0.4 px; przy braku pamięci GPU flow.py liczy w połowie
+  // rozdzielczości i pas przesuwa się o ok. 2.3 px za mało.
+  const tolerance = scale < 1 ? 2.5 : 2;
   check(Math.abs(center - expected) <= tolerance && cov.onlyTarget <= 0.01 && cov.onlyImage <= 0.01 && a.flipped === 0,
     `przepływ, pas niżej o ${SHIFT} px: środek pasa ${center.toFixed(2)} (oczekiwany ${expected.toFixed(2)} ± ${tolerance}, przed ${before.toFixed(2)}, przepływ w ${scale} rozdzielczości), pole celu poza siatką ${(100 * cov.onlyTarget).toFixed(2)} %, siatki poza celem ${(100 * cov.onlyImage).toFixed(2)} %, odwrócone ${a.flipped}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   for (const line of flows) console.log(`     runda ${line}`);
@@ -137,6 +139,28 @@ for (const c of [
   let drift = 0;
   for (let k = 0; k < plane; k++) if (blurred[2 * plane + k]) drift = Math.max(drift, Math.abs(blurred[k]! - 2), Math.abs(blurred[plane + k]! + 1));
   check(drift < 1e-4, `rozmycie przepływu: pole stałe zostaje (błąd ${drift.toExponential(1)} px)`);
+}
+{
+  // Obrysy przy stykach po przekątnej: dysk z szachownicą 2 × 2 px na brzegu (pasma włosów). Suma pól obrysów
+  // (zewnętrzne dodatnie, dziury ujemne) to liczba pełnych pikseli, a siatka maski pokrywa środek dysku.
+  const [w, h] = [400, 400];
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const r = Math.hypot(x + 0.5 - 200, y + 0.5 - 200);
+      if (r < 120 || (r < 150 && (Math.floor(x / 2) + Math.floor(y / 2)) % 2 === 0)) mask[y * w + x] = 1;
+    }
+  }
+  const area = (ring: { x: number; y: number }[]) => ring.reduce((sum, p, i) => { const q = ring[(i + 1) % ring.length]!; return sum + p.x * q.y - q.x * p.y; }, 0) / 2;
+  const rings = bitmapToPolygons(mask, w, h);
+  const total = rings.reduce((sum, ring) => sum + area(ring), 0);
+  const pixels = mask.reduce((sum, v) => sum + v, 0);
+  const mesh = meshFromMask(mask, w, h, 6, 0.75);
+  const covered = new Uint8Array(w * h);
+  rasterize(mesh.points, mesh.indices, w, h, covered);
+  let missing = 0;
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot(x + 0.5 - 200, y + 0.5 - 200) < 118 && !covered[y * w + x]) missing++;
+  check(total === pixels && missing <= 5, `obrysy przy stykach po przekątnej: ${rings.length} obrysów, pole ${total} = ${pixels} pikseli, środek dysku poza siatką ${missing} px`);
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);
