@@ -577,6 +577,116 @@ for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
 }`;
 
 /**
+ * Szew barw na brzegu rzutu. Tekstura celu po dopasowaniu (`sheetFit`, jedno przekształcenie na całą teksturę) ma
+ * lokalnie inny ton niż obraz: skóra Trellisa jaśniejsza i bardziej różowa niż skóra obrazu w cieniu przy włosach, więc
+ * tam, gdzie rzut gaśnie (pod uchem, na żuchwie), widać plamę. Siatka SEAM_RES³ na [−SHEET_EXTENT, SHEET_EXTENT]³:
+ * w punktach folii, które rzut pokrywa (środki trójkątów, jak dopasowanie barw), różnica obraz − dopasowana tekstura
+ * (`seamSample`, sumy w stałym przecinku SEAM_ONE z przesunięciem o 1), średnia w komórce (`seamResolve`), potem
+ * SEAM_ROUNDS rund fali (`seamDiffuse`, ping-pong): pusta komórka z wypełnionym sąsiadem bierze średnią wypełnionych
+ * sąsiadów i odległość o 1 większą od najmniejszej z nich, wypełniona uśrednia się z wypełnionymi sąsiadami (komórki z
+ * pomiarem stałe). Folia dodaje różnicę do tekstury celu z zanikiem exp(−(odległość / SEAM_REACH)²) (`seamOffset`,
+ * trójliniowo). Rozlewanie Jacobiego z zanikiem w całej siatce rozcieńczało różnicę pustymi komórkami powietrza: w komórce
+ * na brzegu rzutu zostawała ⅓, komórkę dalej 1/10.
+ */
+export const SEAM_RES = 64;
+const SEAM_ONE = 1024;
+const SEAM_ROUNDS = 24;
+const SEAM_REACH = 12;
+
+const SEAM_CELL = /* wgsl */ `
+fn seamCell(p: vec3f) -> vec3f {
+    return (p / ${2 * SHEET_EXTENT} + 0.5) * ${SEAM_RES}.0;
+}
+
+fn seamIndex(c: vec3i) -> u32 {
+    return u32((c.z * ${SEAM_RES} + c.y) * ${SEAM_RES} + c.x);
+}`;
+
+const SEAM_SAMPLE = /* wgsl */ `
+if (gid.x >= atomicLoad(&counts.triCount)) { return; }
+let t = tris[gid.x];
+let p = (verts[t.a].pos + verts[t.b].pos + verts[t.c].pos) / 3.0;
+let texel = targetTexel(p);
+if (texel.a == 0.0) { return; }
+let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
+for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    let sheet = sheetSample(k, p, true);
+    if (sheet.a * sheetCover(k, p) < 0.5) { continue; }
+    let c = clamp(vec3i(floor(seamCell(p))), vec3i(0), vec3i(${SEAM_RES - 1}));
+    let i = 4u * seamIndex(c);
+    let d = clamp(sheet.rgb - fitted, vec3f(-1.0), vec3f(1.0)) + 1.0;
+    atomicAdd(&seamSums[i], u32(round(d.x * ${SEAM_ONE}.0)));
+    atomicAdd(&seamSums[i + 1u], u32(round(d.y * ${SEAM_ONE}.0)));
+    atomicAdd(&seamSums[i + 2u], u32(round(d.z * ${SEAM_ONE}.0)));
+    atomicAdd(&seamSums[i + 3u], 1u);
+    return;
+}`;
+
+const SEAM_RESOLVE = /* wgsl */ `
+if (any(gid >= vec3u(${SEAM_RES}u))) { return; }
+let i = seamIndex(vec3i(gid));
+let n = atomicLoad(&seamSums[4u * i + 3u]);
+var v = vec4f(0.0, 0.0, 0.0, -1.0);
+if (n > 0u) {
+    let sum = vec3f(f32(atomicLoad(&seamSums[4u * i])), f32(atomicLoad(&seamSums[4u * i + 1u])), f32(atomicLoad(&seamSums[4u * i + 2u])));
+    v = vec4f(sum / (f32(n) * ${SEAM_ONE}.0) - 1.0, 0.0);
+}
+seamDst[i] = v;
+seamSrcInit[i] = v;
+for (var j = 0u; j < 4u; j++) { atomicStore(&seamSums[4u * i + j], 0u); }`;
+
+const SEAM_DIFFUSE = /* wgsl */ `
+if (any(gid >= vec3u(${SEAM_RES}u))) { return; }
+let c = vec3i(gid);
+let i = seamIndex(c);
+let own = seamSrc[i];
+// w: odległość od komórki z pomiarem w krokach (0 pomiar, < 0 jeszcze nieosiągnięta).
+if (own.w == 0.0) {
+    seamDst[i] = own;
+    return;
+}
+var sum = vec3f(0.0);
+var count = 0.0;
+var near = 1e9;
+for (var n = 0u; n < 6u; n++) {
+    let o = select(vec3i(0), select(vec3i(-1), vec3i(1), n % 2u == 0u), vec3<bool>(n / 2u == 0u, n / 2u == 1u, n / 2u == 2u));
+    let q = c + o;
+    if (any(q < vec3i(0)) || any(q >= vec3i(${SEAM_RES}))) { continue; }
+    let v = seamSrc[seamIndex(q)];
+    if (v.w < 0.0) { continue; }
+    sum += v.xyz;
+    count += 1.0;
+    near = min(near, v.w);
+}
+if (count == 0.0) {
+    seamDst[i] = own;
+    return;
+}
+if (own.w < 0.0) {
+    seamDst[i] = vec4f(sum / count, near + 1.0);
+    return;
+}
+seamDst[i] = vec4f((own.xyz + sum) / (count + 1.0), min(own.w, near + 1.0));`;
+
+const SEAM_OFFSET = /* wgsl */ `
+/** Różnica obraz − dopasowana tekstura celu w punkcie (trójliniowo z siatki szwu). */
+fn seamOffset(p: vec3f) -> vec3f {
+    let f = seamCell(p) - 0.5;
+    let base = vec3i(floor(f));
+    let t = f - floor(f);
+    var sum = vec3f(0.0);
+    for (var k = 0u; k < 8u; k++) {
+        let o = vec3i(vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u));
+        let c = clamp(base + o, vec3i(0), vec3i(${SEAM_RES - 1}));
+        let w = mix(1.0 - t, t, vec3f(o));
+        let v = seam[seamIndex(c)];
+        if (v.w < 0.0) { continue; }
+        sum += w.x * w.y * w.z * exp(-(v.w / ${SEAM_REACH}.0) * (v.w / ${SEAM_REACH}.0)) * v.xyz;
+    }
+    return sum;
+}`;
+
+/**
  * Kolor folii z rzutów: każdy rzut daje piksel z wagą cos² kąta między normalną a osią rzutu, razy
  * krycie. Tam, gdzie żaden rzut nie pokrywa folii (boki i tył przy samym froncie), kolor przechodzi
  * w teksturę celu w najbliższym punkcie, przekształconą do barw rzutów (`sheetFit`); model bez
@@ -596,7 +706,8 @@ if (camera.foilSource == ${FOIL.sheet}u) {
         cover = max(cover, smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, c) * sheet.a);
     }
     let texel = targetTexel(world);
-    let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
+    // Tekstura celu w barwach rzutu: dopasowanie na całą teksturę i różnica przy brzegu rzutu (szew).
+    let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb + seamOffset(world), vec3f(0.0), vec3f(1.0));
     let surface = select(vec3f(0.72, 0.74, 0.78), fitted, camera.appearance == ${COLOR.texture}u && texel.a > 0.0);
     base = mix(surface, sum / max(weight, 1e-6), select(0.0, cover, weight > 0.0));
     alpha = 1.0;
@@ -796,6 +907,8 @@ export interface View {
 }
 
 export class Renderer {
+  /** Szew barw na brzegu rzutu (`SEAM_*`); wyłączony tylko do porównań. */
+  seam = true;
   readonly view: View = { active: "target", mode: 1, target: "appearance", foil: "glass" };
   /** Mapę widocznego celu i dopasowania rzutów trzeba przeliczyć po zmianie celu, folii albo arkusza. */
   private sheetDirty = false;
@@ -819,6 +932,13 @@ export class Renderer {
       depthProgram: ReturnType<Sandblaster<typeof $.t>["render"]>;
       fitSample: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       fitFinalize: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      seam: {
+        sample: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+        resolve: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+        diffuse: ReturnType<Sandblaster<typeof $.t>["compute"]>[];
+        grid: { workgroups: [number, number, number] };
+        clear: ReturnType<Sandblaster<typeof $.t>["buffer"]>[];
+      };
       depthTile: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       depthFinalize: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       depthTiles: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
@@ -984,6 +1104,45 @@ export class Renderer {
       },
       compute: { entryPoint: "sheetFitSample", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_FIT_SAMPLE },
     });
+    // Szew: sumy różnic na komórkę, siatka w dwóch buforach (ping-pong rund rozlewania, wynik w seamA).
+    const seamSums = engine.buffer(engine.type("au32"), { label: "seamSums", count: 4 * SEAM_RES ** 3 });
+    const seamA = engine.buffer(engine.type("vec4f"), { label: "seamA", count: SEAM_RES ** 3 });
+    const seamB = engine.buffer(engine.type("vec4f"), { label: "seamB", count: SEAM_RES ** 3 });
+    const seamSample = engine.compute({
+      label: "seamSample",
+      includes: [TARGET_POINT, TARGET_TEXEL, SHEET_SAMPLE, SEAM_CELL],
+      resources: {
+        counts,
+        verts: { resource: verts, buffer: { type: "read-only-storage" } },
+        tris: { resource: tris, buffer: { type: "read-only-storage" } },
+        ...surface,
+        ...sheet,
+        sheetViews: { resource: sheetViews, buffer: { type: "uniform" } },
+        seamSums,
+      },
+      compute: { entryPoint: "seamSample", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SEAM_SAMPLE },
+    });
+    const seamGrid = { workgroups: [SEAM_RES / 4, SEAM_RES / 4, SEAM_RES / 4] as [number, number, number] };
+    const seamResolve = engine.compute({
+      label: "seamResolve",
+      includes: [SEAM_CELL],
+      resources: { seamSums, seamDst: seamA, seamSrcInit: seamB },
+      compute: { entryPoint: "seamResolve", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: [4, 4, 4], code: SEAM_RESOLVE },
+    });
+    const seamDiffuse = [
+      engine.compute({
+        label: "seamDiffuseAB",
+        includes: [SEAM_CELL],
+        resources: { seamSrc: { resource: seamA, buffer: { type: "read-only-storage" } }, seamDst: seamB },
+        compute: { entryPoint: "seamDiffuseAB", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: [4, 4, 4], code: SEAM_DIFFUSE },
+      }),
+      engine.compute({
+        label: "seamDiffuseBA",
+        includes: [SEAM_CELL],
+        resources: { seamSrc: { resource: seamB, buffer: { type: "read-only-storage" } }, seamDst: seamA },
+        compute: { entryPoint: "seamDiffuseBA", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: [4, 4, 4], code: SEAM_DIFFUSE },
+      }),
+    ];
     const fitFinalize = engine.compute({
       label: "sheetFitFinalize",
       resources: { sheetFitSums, sheetFit },
@@ -1088,13 +1247,14 @@ export class Renderer {
     };
     const foil = engine.render({
       label: "foil",
-      includes: [PALETTE_WGSL, TARGET_POINT, TARGET_TEXEL, SHEET_SAMPLE, HIGHLIGHT],
+      includes: [PALETTE_WGSL, TARGET_POINT, TARGET_TEXEL, SHEET_SAMPLE, HIGHLIGHT, SEAM_CELL, SEAM_OFFSET],
       resources: {
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
         camera: { resource: camera, buffer: { type: "uniform" } },
         ...surface,
         ...sheet,
+        seam: { resource: seamA, buffer: { type: "read-only-storage" } },
       },
       vertex: { params: engine.type({ vertexIndex: "vertex_index" }), returns: pickVaryings, code: FOIL_VERTEX },
       fragment: {
@@ -1153,7 +1313,7 @@ export class Renderer {
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthTile, depthFinalize, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthFinalize, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1318,7 +1478,14 @@ export class Renderer {
           pass.run(this.sheet.depthFinalize, { workgroups: [1, 1, 1] });
           pass.run(this.sheet.fitSample, { indirectBuffer: this.sheet.triDispatch });
           pass.run(this.sheet.fitFinalize, { workgroups: [1, 1, 1] });
+          // Szew na brzegu rzutu: różnice po dopasowaniu barw, rozlane od brzegu z zanikiem.
+          const { seam } = this.sheet;
+          pass.run(seam.sample, { indirectBuffer: this.sheet.triDispatch });
+          pass.run(seam.resolve, seam.grid);
+          for (let round = 0; round < (this.seam ? SEAM_ROUNDS : 0); round++) pass.run(seam.diffuse[round % 2]!, seam.grid);
         });
+        // Bez szwu siatka zostaje pusta (zera): folia dodaje 0.
+        if (!this.seam) for (const buffer of this.sheet.seam.clear) encoder.gpu.clearBuffer(buffer.gpu);
       }
       encoder.render(
         {
