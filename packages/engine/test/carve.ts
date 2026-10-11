@@ -9,7 +9,11 @@
 // - długa wąska rura (otwór r 0.15, długość 2) obrócona o 45° wokół Y: rzut wchodzi w otwór najwyżej na
 //   (2r − 2s)/tg θ wzdłuż osi (boki θ = 45°: 0.26, izometryczne θ = 35.3°: 0.37), więc środek otworu
 //   (1.26 długości) zapycha błotko: objętość rośnie co najmniej o π(r − s)²·1.26 = 0.067. Rzuty wchodzące
-//   skosem z obu końców mogą zostawić mostki błotka w poprzek otworu, więc χ tu nie jest ustalone.
+//   skosem z obu końców mogą zostawić mostki błotka w poprzek otworu, więc χ tu nie jest ustalone,
+// - rura z wąskim otworem wzdłuż Z (wolna szerokość 2(r − s) = 0.013, przy h = 1.04 / (res − 8) od 0.7 komórki przy
+//   res 64 do 1.5 przy res 128): promień rzeźbienia idzie tylko przez komórki wolne z sąsiadami (`wide`), więc kanał
+//   węższy niż 2 komórki się zapycha, χ = 2; flood go zostawia (χ = 0),
+// - rura z otworem średnim (wolna szerokość 0.074, od 4 komórek przy res 64): otwór zostaje na wylot, χ = 0.
 import { buildMud, buildSurface, median, p, r, run, SAMPLES, shapes, tube, twoSpheres, type Mesh, type Timing, type Vec3 } from "./common";
 
 interface Surface {
@@ -62,6 +66,8 @@ const cases: { name: string; mesh: Mesh; chi?: number; same?: boolean; extra?: n
   { name: "2sph gap X", mesh: twoSpheres(0.3, GAP, [1, 0, 0]), chi: 4 },
   { name: "2sph gap 111", mesh: twoSpheres(0.3, GAP, [1, 1, 1]), chi: 4 },
   { name: "long tube 45°", mesh: alongAxis(tube(0.4, 0.15, 2), [1, 0, 1]), extra: HIDDEN_FILL },
+  { name: "narrow bore Z", mesh: tube(0.5, SKIN + 0.0065, 0.8), chi: 2 },
+  { name: "medium bore Z", mesh: tube(0.5, SKIN + 0.037, 0.8), chi: 0 },
 ];
 
 let failures = 0;

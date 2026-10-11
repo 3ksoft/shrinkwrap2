@@ -102,6 +102,8 @@ export const VIS_VIEWS = [
 export const FOIL_DRAWS = 4;
 /** Promienie na rzut, rozłożone w stożku tolerancji `Params.viewCone`. */
 export const VIS_VIEW_RAYS = 48;
+/** Promień otwarcia wolnej przestrzeni przy rzeźbieniu, w komórkach; ta sama stała w `includes/carve.wgsl`. */
+export const CARVE_WIDTH = 1;
 /** Domyślna tolerancja rzutu: półkąt stożka. */
 export const VIEW_CONE = (30 * Math.PI) / 180;
 /** Histogram widoczności celu: koszyki na [0, VIS_HIST_MAX], ostatni zbiera resztę; te same liczby w `histogramVisibility.wgsl`. */
@@ -159,6 +161,7 @@ export const SHADER_NAMES = [
   "seedAir",
   "floodAxis",
   "carveView",
+  "widenAir",
   "repairMud",
   "seedNearAir",
   "jumpFlood",

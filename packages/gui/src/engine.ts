@@ -19,6 +19,7 @@ import {
   CHECK_BIN,
   GAP_HIST_MAX,
   VIS_VIEWS,
+  CARVE_WIDTH,
   LIMITS,
   LINE_GROUP,
   SKIN_FLOOR,
@@ -297,6 +298,8 @@ export async function createEngine() {
             pass.run(programs.seedAir, grid);
             if (mudMode === "views") {
               VIS_VIEWS.forEach((_, k) => pass.run(programs.carveView, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }));
+              // Poszerzenie po otwarciu wolnej przestrzeni (`wide` w carve.wgsl); runda w carvePass.view.
+              for (let round = 0; round < CARVE_WIDTH; round++) pass.run(programs.widenAir, grid, { dynamicOffsets: { carvePass: round * UNIFORM_STRIDE } });
               continue;
             }
             for (let round = 0; round < FLOOD_ROUNDS; round++) {

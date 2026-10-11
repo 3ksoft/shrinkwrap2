@@ -291,6 +291,13 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       skin: read(skin),
       air,
     }, { size: cell, includes: ["grid", "visibility", "carve"] }),
+    widenAir: program("widenAir", {
+      params: uniform(params),
+      carvePass: dynamic(carvePass, CARVE_BYTES),
+      dist,
+      skin: read(skin),
+      air,
+    }, { size: cell, includes: ["grid", "carve"] }),
     repairMud: program("repairMud", { params: uniform(params), dist, skin, air: read(air), mudStats }, {
       size: cell,
       includes: ["grid", "mesh"],

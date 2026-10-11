@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -150,6 +150,13 @@ export async function buildMud(
         VIS_VIEWS.map((_, k): [string, PassBody] => [
           "carveView",
           (pass) => pass.run(p.carveView, { workgroups: [cells, cells, cells] }, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }),
+        ]),
+      );
+      await run(
+        timing,
+        Array.from({ length: CARVE_WIDTH }, (_, k): [string, PassBody] => [
+          "widenAir",
+          (pass) => pass.run(p.widenAir, { workgroups: [cells, cells, cells] }, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }),
         ]),
       );
     }
