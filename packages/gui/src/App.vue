@@ -9,6 +9,8 @@ import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
 import { loadModel, parseModel, type TargetMesh } from "./mesh";
 import { foilToObj } from "./obj";
+import { padAtlas, unwrapFoil } from "./atlas";
+import { encodeGlb } from "./glbExport";
 import { Renderer } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
 import { registerSheet, type SheetSpec } from "./sheet";
@@ -231,6 +233,37 @@ async function exportObj() {
   URL.revokeObjectURL(link.href);
 }
 
+/** Bok atlasu tekstury eksportu GLB w tekselach. */
+const BAKE_RESOLUTION = 2048;
+
+/**
+ * Folia do GLB z teksturą: atlas UV (xatlas), barwy wypieczone w przestrzeni UV tym samym kodem co tryb sheet (bez
+ * arkusza tekstura celu, bez niej szarość), wyspy poszerzone o kilka tekseli, PNG z przeglądarki.
+ */
+async function exportGlb() {
+  if (!sw || !renderer || !foil.value) return;
+  const name = `${modelName.value || "foil"}-foil`;
+  const previous = status.value;
+  try {
+    status.value = "export: atlas…";
+    const atlas = await unwrapFoil(await sw.readFoil(), BAKE_RESOLUTION);
+    status.value = `export: texture ${atlas.width}×${atlas.height}…`;
+    const rgba = padAtlas(await renderer.bake(atlas), atlas.width, atlas.height);
+    const canvas = new OffscreenCanvas(atlas.width, atlas.height);
+    canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer), atlas.width, atlas.height), 0, 0);
+    const png = new Uint8Array(await (await canvas.convertToBlob({ type: "image/png" })).arrayBuffer());
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([encodeGlb(atlas, png, name) as BlobPart], { type: "model/gltf-binary" }));
+    link.download = `${name}.glb`;
+    link.click();
+    URL.revokeObjectURL(link.href);
+    status.value = previous;
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : String(e);
+    status.value = previous;
+  }
+}
+
 function pickModel() {
   const entry = models.value.find((m) => m.url === modelUrl.value);
   if (entry) void show(`${entry.name}.${entry.format}`, () => loadModel(entry.url), entry.url);
@@ -399,7 +432,8 @@ onUnmounted(() => {
       import
       <input type="file" accept=".glb,.ply" hidden @change="openFile" />
     </label>
-    <button :disabled="!foil" title="download the foil as Wavefront OBJ" @click="exportObj">export</button>
+    <button :disabled="!foil" title="download the foil as Wavefront OBJ" @click="exportObj">obj</button>
+    <button :disabled="!foil" title="download the foil as GLB with its colors baked into a texture (sheet colors when a sheet is loaded)" @click="exportGlb">glb</button>
   </div>
   <div class="panel settings">
     <div class="title">foil build</div>

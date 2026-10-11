@@ -403,6 +403,10 @@ Tryb `sheet` w GUI maluje folię obrazem, z którego powstał model (ujęcie z p
 - `test/wrap.ts` przechodzi (sekcja Owijanie), pozostałe testy silnika też.
 - `gui/test/sheetFit.ts`, `gui/test/sheetDepth.ts`, `gui/test/render.ts` i `assets/test/align.ts` przechodzą (sekcja Rzut obrazu na folię).
 
+## Eksport GLB z teksturą
+
+Przycisk `glb` w GUI: siatka folii z GPU (jak OBJ), atlas UV z xatlas-wasm (`gui/src/atlas.ts`, z `shrinkrwap/packages/app/src/geometry/uvAtlas.ts` jeden przebieg bez scalania drobnych wysp: cięcie na wyspy i bisekcja największej gęstości, która mieści się w jednym atlasie 2048²), barwy wypieczone na GPU: siatka atlasu rysowana w przestrzeni UV, a fragment liczy kolor tym samym kodem co tryb folii `sheet` (rzut, test głębi, szew, tekstura celu poza rzutem; `Renderer.bake`). Wyspy poszerzone o 8 tekseli (`padAtlas`), PNG, GLB z jedną siatką i materiałem (`gui/src/glbExport.ts`). Agentka: folia 8 247 wierzchołków, atlas 10 938 wierzchołków, pokrycie 57 %, xatlas 6.3 s, wypiekanie 0.12 s, poszerzenie 1.5 s, PNG 1.9 s, plik 4.3 MB. Folia bez celu pod spodem (błotko w szczelinach) dostaje szarość. Test (`gui/test/bake.ts`): sfera z rzutem w barwach tekstury celu, GLB czytany z powrotem loaderem GUI: barwa w UV wierzchołków różni się od T(v) o medianę 0.001 i p95 0.0025, UV w [0, 1].
+
 ## Następne kroki
 
 1. Punkty obserwacji zamiast rzutów: środki największych pustych kul (oś przyśrodkowa wolnej przestrzeni) rozglądają się wokół, żeby zobaczyć przerwy między palcami; komórki, których żaden punkt nie widzi, stają się ścianą floodu.

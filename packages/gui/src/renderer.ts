@@ -845,6 +845,25 @@ out.bary = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
 out.world = world;
 out.ids = vec3u(tri.a, tri.b, tri.c) + vec3u(1u);`;
 
+/**
+ * Wypiekanie barw folii do atlasu eksportu (`bake`): siatka atlasu (`bakeVerts`: pozycja, potem UV, na wierzchołek;
+ * `bakeIndices`) rysowana w przestrzeni UV, a fragment liczy kolor tym samym kodem co tryb folii (`SHEET_COLOR`), bez
+ * cieniowania i siatki. Normalna z pochodnych pozycji świata jak przy rysowaniu folii.
+ */
+const BAKE_VERTEX = /* wgsl */ `
+let index = bakeIndices[vertexIndex];
+let world = bakeVerts[2u * index].xyz;
+let uv = bakeVerts[2u * index + 1u].xy;
+out.position = vec4f(2.0 * uv.x - 1.0, 1.0 - 2.0 * uv.y, 0.5, 1.0);
+out.world = world;`;
+
+const BAKE_FRAGMENT = /* wgsl */ `
+let normal = normalize(cross(dpdx(world), dpdy(world)));
+var base = vec3f(0.55, 0.62, 0.7);
+var alpha = 1.0;
+${SHEET_COLOR}
+out.color = vec4f(base, 1.0);`;
+
 const FOIL_FRAGMENT = /* wgsl */ `
 let normal = normalize(cross(dpdx(world), dpdy(world)));
 let toEye = normalize(camera.eye - world);
@@ -966,6 +985,11 @@ export class Renderer {
       colors: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       uvs: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       texture: ReturnType<Sandblaster<typeof $.t>["texture"]>;
+    },
+    private readonly baking: {
+      program: ReturnType<Sandblaster<typeof $.t>["render"]>;
+      verts: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
+      indices: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
     },
   ) {}
 
@@ -1279,6 +1303,26 @@ export class Renderer {
       depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
     });
 
+    // Atlas eksportu: do 2 · MAX_VERTS wierzchołków (szwy atlasu rozcinają wierzchołki folii), indeksy trójkątów folii.
+    const bakeVerts = engine.buffer(engine.type("vec4f"), { label: "bakeVerts", count: 4 * LIMITS.MAX_VERTS });
+    const bakeIndices = engine.buffer(engine.type("u32"), { label: "bakeIndices", count: 3 * LIMITS.MAX_TRIS });
+    const bakeVaryings = engine.type({ position: "builtin_position", world: "location1_vec3f" });
+    const bake = engine.render({
+      label: "bake",
+      includes: [PALETTE_WGSL, TARGET_POINT, TARGET_TEXEL, SHEET_SAMPLE, SEAM_CELL, SEAM_OFFSET],
+      resources: {
+        bakeVerts: { resource: bakeVerts, buffer: { type: "read-only-storage" } },
+        bakeIndices: { resource: bakeIndices, buffer: { type: "read-only-storage" } },
+        camera: { resource: camera, buffer: { type: "uniform" } },
+        ...surface,
+        ...sheet,
+        seam: { resource: seamA, buffer: { type: "read-only-storage" } },
+      },
+      vertex: { params: engine.type({ vertexIndex: "vertex_index" }), returns: bakeVaryings, code: BAKE_VERTEX },
+      fragment: { params: bakeVaryings, returns: engine.type({ color: "location0_vec4f" }), code: BAKE_FRAGMENT, targets: [{ format: "rgba8unorm" }] },
+      primitive: { topology: "triangle-list" },
+    });
+
     const foilCheck = engine.buffer(engine.type("u32"), {
       label: "foilCheck",
       count: resources.foilCheck.compiledInfo.count,
@@ -1325,7 +1369,8 @@ export class Renderer {
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthFinalize, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
+    const baking = { program: bake, verts: bakeVerts, indices: bakeIndices };
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthFinalize, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor }, baking);
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1390,6 +1435,49 @@ export class Renderer {
   /** Proste głębi obrazu na kafel z ostatniego przeliczenia: (a, b, rozrzut, w) na rzut i kafel (pomiar w testach). */
   async readDepthTiles(): Promise<number[][]> {
     return (await this.sheet.depthTiles.readback({ dropIfBusy: false })) as number[][];
+  }
+
+  /**
+   * Barwy folii wypieczone do atlasu `mesh` (RGBA `width` × `height`, alfa 255 na wyspach): w barwach arkusza, gdy jest
+   * wgrany, inaczej w teksturze celu, a bez niej szaro. Mapy arkusza muszą być przeliczone, czyli po `render` od
+   * ostatniej zmiany folii albo arkusza.
+   */
+  async bake(mesh: { positions: Float32Array; uvs: Float32Array; indices: Uint32Array; width: number; height: number }): Promise<Uint8Array> {
+    const n = mesh.positions.length / 3;
+    if (2 * n > this.baking.verts.compiledInfo.count || mesh.indices.length > this.baking.indices.compiledInfo.count) {
+      throw new Error(`atlas za duży do wypiekania: ${n} wierzchołków, ${mesh.indices.length / 3} trójkątów`);
+    }
+    const verts = new Float32Array(8 * n);
+    for (let i = 0; i < n; i++) {
+      verts.set(mesh.positions.subarray(3 * i, 3 * i + 3), 8 * i);
+      verts.set(mesh.uvs.subarray(2 * i, 2 * i + 2), 8 * i + 4);
+    }
+    this.device.queue.writeBuffer(this.baking.verts.gpu, 0, verts);
+    this.device.queue.writeBuffer(this.baking.indices.gpu, 0, mesh.indices);
+    const source = this.sheetLoaded ? FOIL.sheet : this.colorSource === COLOR.texture ? FOIL.model : FOIL.solid;
+    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil });
+    const { width, height } = mesh;
+    const target = this.device.createTexture({ size: [width, height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+    const row = Math.ceil((4 * width) / 256) * 256;
+    const buffer = this.device.createBuffer({ size: row * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    this.engine.submit((encoder) => {
+      encoder.render(
+        { colorAttachments: [{ view: target.createView(), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }] },
+        (pass) => {
+          pass.setPipeline(this.baking.program);
+          pass.draw(mesh.indices.length);
+        },
+      );
+      encoder.gpu.copyTextureToBuffer({ texture: target }, { buffer, bytesPerRow: row }, [width, height]);
+    });
+    await buffer.mapAsync(GPUMapMode.READ);
+    const mapped = new Uint8Array(buffer.getMappedRange());
+    const out = new Uint8Array(4 * width * height);
+    for (let y = 0; y < height; y++) out.set(mapped.subarray(y * row, y * row + 4 * width), 4 * width * y);
+    buffer.unmap();
+    buffer.destroy();
+    target.destroy();
+    return out;
   }
 
   /** Arkusz jest wgrany dla bieżącego celu. */
