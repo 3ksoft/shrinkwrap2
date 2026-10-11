@@ -7,7 +7,7 @@ import HelpPanel from "./HelpPanel.vue";
 import CoverHistogram from "./CoverHistogram.vue";
 import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
-import { loadModel, parseModel, type TargetMesh, vertexNormals } from "./mesh";
+import { loadModel, parseModel, type TargetMesh } from "./mesh";
 import { foilToObj } from "./obj";
 import { Renderer } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
@@ -164,7 +164,6 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
   try {
     const mesh = await load();
     sw.loadTarget(mesh);
-    renderer?.setTargetNormals(vertexNormals(mesh.positions, mesh.indices));
     // Obraz dekoduje przeglądarka; zepsuta tekstura nie blokuje modelu, tylko daje szarość.
     const image = mesh.texture
       ? await createImageBitmap(new Blob([mesh.texture.bytes as BlobPart], { type: mesh.texture.mimeType })).catch(() => undefined)

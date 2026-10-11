@@ -43,21 +43,25 @@ const COLOR = { gray: 0, vertex: 1, texture: 2, visibility: 3, gap: 4 } as const
 const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3, model: 4, depth: 5 } as const;
 /** `RenderCamera.activeObject`: obiekt, którego dotyczy zaznaczenie. */
 const OBJECT = { target: 0, foil: 1 } as const;
-/** Bajty rekordu `DrawArgs` w `triDraw`. */
-const DRAW_ARGS_BYTES = 16;
 
 /**
- * Rzuty arkusza: mapy głębokości folii z każdego rzutu, ortograficznie, w tablicy `depth32float`.
- * Model leży w [-1, 1]³, więc płaszczyzna rzutu obejmuje ±SHEET_EXTENT, a głębokość ±SHEET_EXTENT
- * mapuje się na [0, 1].
+ * Rzuty arkusza: mapa głębi celu z kamery każdego rzutu (`sheetSeen`, tablica `depth32float`) w siatce obrazu arkusza
+ * (`sheetUv`, z perspektywą), najwyżej SHEET_SEEN_MAX px na dłuższym boku. Model leży w [-1, 1]³, więc głębokość
+ * z = forward · punkt z ±SHEET_EXTENT mapuje się liniowo na [0, 1].
  */
-const SHEET_DEPTH_RES = 1024;
+const SHEET_SEEN_MAX = 2048;
 const SHEET_EXTENT = 1.1;
+/** Punkt jest zasłonięty, gdy leży za widoczną powierzchnią celu dalej niż SHEET_SEEN_TOLERANCE · h. */
+const SHEET_SEEN_TOLERANCE = 2;
+/**
+ * Zwrócenie do kamery z nachylenia mapy (`seenFacing`): próbki o SHEET_FACING_STEP · h i dwa razy dalej w obie strony
+ * na obu osiach obrazu; próbka za skokiem głębi (nachylenie ponad SHEET_FACING_JUMP) albo poza celem się nie liczy.
+ */
+const SHEET_FACING_STEP = 1;
+const SHEET_FACING_JUMP = 6;
 /** Rampa pokrycia rzutu po zwróceniu powierzchni do jego kamery (cos, `sheetCover`). */
-const SHEET_COVER_LO = 0.25;
-const SHEET_COVER_HI = 0.5;
-/** Zapas testu głębokości w jednostkach [0, 1], ok. 0.01 jednostki modelu. */
-const SHEET_DEPTH_BIAS = 0.005;
+export const SHEET_COVER_LO = 0.25;
+export const SHEET_COVER_HI = 0.5;
 /** Dopasowanie i test głębi obrazu (niżej, `SHEET_DEPTH_FIT`): sumy na rzut, wątki grupy, koszyki histogramu reszt, rundy,
  * próg przyjęcia próbki i tolerancja testu w rozrzutach, najmniejsza tolerancja w jednostkach modelu. */
 const SHEET_DEPTH_SUMS = 6;
@@ -69,12 +73,21 @@ const SHEET_DEPTH_INLIER = 2.5;
 const SHEET_DEPTH_TOLERANCE = 3;
 const SHEET_DEPTH_FLOOR = 0.01;
 
-const SHEET_DEPTH_VERTEX = /* wgsl */ `
-let tri = tris[vertexIndex / 3u];
+/**
+ * Cel w siatce obrazu rzutu `instanceIndex`: te same współrzędne co `sheetUv`, w przestrzeni przycięcia z w = (distance + z)
+ * / distance przy perspektywie, więc rasteryzacja interpoluje je poprawnie, a głębokość zostaje liniowa w z.
+ */
+const SHEET_SEEN_VERTEX = /* wgsl */ `
+let tri = unpack_target_tri(targetTris[vertexIndex / 3u]);
 let k = vertexIndex % 3u;
-let world = verts[select(select(tri.c, tri.b, k == 1u), tri.a, k == 0u)].pos;
+let v = unpack_target_vertex(targetVerts[select(select(tri.c, tri.b, k == 1u), tri.a, k == 0u)]);
+let world = vec3f(v.x, v.y, v.z);
 let view = sheetViews[instanceIndex];
-out.position = vec4f(dot(world, view.right) / ${SHEET_EXTENT}, world.y / ${SHEET_EXTENT}, dot(world, view.forward) / ${2 * SHEET_EXTENT} + 0.5, 1.0);`;
+let z = dot(world, view.forward);
+let w = select(1.0, (view.distance + z) / view.distance, view.distance > 0.0);
+let pixel = vec2f(view.pixel.x + (dot(world, view.right) - view.plane.x) * view.scale / w, view.pixel.y - (world.y - view.plane.y) * view.scale / w);
+let uv = pixel / vec2f(textureDimensions(sheetTexture));
+out.position = select(vec4f(2.0, 2.0, 2.0, 1.0), vec4f((2.0 * uv.x - 1.0) * w, (1.0 - 2.0 * uv.y) * w, (z / ${2 * SHEET_EXTENT} + 0.5) * w, w), view.enabled != 0u);`;
 
 /**
  * Najbliższy punkt celu. `nearTri` (splat w `buildFoil`) daje najbliższy trójkąt środka komórki w pasie przy celu; z
@@ -151,20 +164,7 @@ fn targetPoint(p: vec3f) -> vec4f {
     var bary = vec3f(0.0);
     return targetHit(p, &ids, &bary);
 }
-
-/**
- * Gładka normalna celu w najbliższym punkcie: normalne wierzchołków (targetNormals, z pól trójkątów: vertexNormals)
- * interpolowane barycentrykami. Płaska normalna trójkąta przeskakiwała przez próg pokrycia rzutu trójkąt po trójkącie
- * i granica rzutu szła schodkami. 0 bez trójkąta.
- */
-fn targetNormal(p: vec3f) -> vec3f {
-    var ids = vec3u(0u);
-    var bary = vec3f(0.0);
-    if (targetHit(p, &ids, &bary).w == 0.0) { return vec3f(0.0); }
-    let n = bary.x * targetNormals[ids.x].xyz + bary.y * targetNormals[ids.y].xyz + bary.z * targetNormals[ids.z].xyz;
-    let l = length(n);
-    return select(vec3f(0.0), n / l, l > 1e-20);
-}`;
+`;
 
 /** Tekstura celu w najbliższym punkcie celu (`targetHit`), w rzucie punktu na trójkąt; alfa 0 bez trójkąta. */
 const TARGET_TEXEL = /* wgsl */ `
@@ -177,17 +177,16 @@ fn targetTexel(p: vec3f) -> vec4f {
 }`;
 
 /**
- * Piksel rzutu k w punkcie folii: kolor i krycie, 0 gdy rzut jest wyłączony albo punkt zasłania inna
- * część folii (test głębokości). Obraz jest zarejestrowany do celu, a folia leży skin nad nim, na palcach sklejonych
+ * Piksel rzutu k w punkcie folii: kolor i krycie, 0 gdy rzut jest wyłączony albo punkt leży za powierzchnią celu, którą
+ * widzi kamera rzutu (`sheetHidden`). Obraz jest zarejestrowany do celu, a folia leży skin nad nim, na palcach sklejonych
  * błotkiem grubiej: tam, gdzie folia wystaje poza sylwetkę celu, piksel bierze najbliższy punkt celu (`sheetSource`),
- * inaczej rzut wychodził za mały (dłoń z obrazu w środku szerszej rękawicy folii). Tło (alfa ~0) nie kryje. Pokrycie rzutu to krycie razy rampa po zwróceniu powierzchni do kamery
- * rzutu (`sheetFacing`), od 0.4 do 0.7.
+ * inaczej rzut wychodził za mały (dłoń z obrazu w środku szerszej rękawicy folii). Tło (alfa ~0) nie kryje. Pokrycie
+ * rzutu to krycie razy rampa po zwróceniu widocznej powierzchni do kamery rzutu (`sheetFacing`).
  */
 const SHEET_SAMPLE = /* wgsl */ `
 /**
  * Punkt świata w rzucie k jako współrzędne obrazu arkusza w [0, 1]². Przy \`distance\` > 0 rzut perspektywiczny: skala
- * rośnie ku kamerze jak distance / (distance − z), z = −forward · punkt. Test zasłaniania (\`viewDepth\`) zostaje
- * ortograficzny.
+ * rośnie ku kamerze jak distance / (distance − z), z = −forward · punkt. Mapa \`sheetSeen\` leży w tych samych współrzędnych.
  */
 fn sheetUv(k: u32, world: vec3f) -> vec2f {
     let view = sheetViews[k];
@@ -225,6 +224,50 @@ fn sheetDepthMismatch(k: u32, world: vec3f, uv: vec2f) -> f32 {
     return abs(dot(world, view.forward) - predicted) / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
 }
 
+/** Głębokość widocznej powierzchni celu (z = forward · punkt) w punkcie obrazu rzutu k; 1e9 poza celem i poza obrazem. */
+fn seenDepth(k: u32, uv: vec2f) -> f32 {
+    if (any(uv < vec2f(0.0)) || any(uv >= vec2f(1.0))) { return 1e9; }
+    let size = vec2i(textureDimensions(sheetSeen).xy);
+    let d = textureLoad(sheetSeen, min(vec2i(uv * vec2f(size)), size - vec2i(1)), i32(k), 0);
+    return select((d - 0.5) * ${2 * SHEET_EXTENT}, 1e9, d >= 1.0);
+}
+
+/** Punkt leży za widoczną powierzchnią celu w swoim pikselu dalej niż SHEET_SEEN_TOLERANCE · h. */
+fn sheetHidden(k: u32, p: vec3f) -> bool {
+    return dot(p, sheetViews[k].forward) > seenDepth(k, sheetUv(k, p)) + ${SHEET_SEEN_TOLERANCE} * params.h;
+}
+
+/**
+ * Zwrócenie widocznej powierzchni celu do kamery rzutu k (cos) w pikselu punktu p, z nachylenia mapy \`sheetSeen\` w skali
+ * folii: na osi obrazu (prawo, góra) najmniejsze kwadraty przyrostu głębokości z próbek o ±SHEET_FACING_STEP · h i dwa
+ * razy dalej. Wgłębienia i fałdy mniejsze od komórki znikają, więc folia, która je przykrywa, bierze obraz; normalna
+ * najbliższego punktu celu leżała w nich na ścianie albo pod nawisem (fałda powieki z teksturą Trellisa czarną) i
+ * gasiła rzut. Próbka za skokiem głębi (inna powierzchnia przed albo za) albo poza celem się nie liczy; bez celu w
+ * pikselu 0.
+ */
+fn seenFacing(k: u32, p: vec3f) -> f32 {
+    let view = sheetViews[k];
+    let center = seenDepth(k, sheetUv(k, p));
+    if (center > 1e8) { return 0.0; }
+    let step = ${SHEET_FACING_STEP} * params.h;
+    var slope = vec2f(0.0);
+    for (var axis = 0u; axis < 2u; axis++) {
+        let dir = select(vec3f(0.0, 1.0, 0.0), view.right, axis == 0u);
+        var num = 0.0;
+        var den = 0.0;
+        for (var j = 0u; j < 4u; j++) {
+            let o = step * select(-1.0, 1.0, j % 2u == 0u) * f32(1u + j / 2u);
+            let d = seenDepth(k, sheetUv(k, p + o * dir)) - center;
+            if (abs(d) > ${SHEET_FACING_JUMP} * abs(o)) { continue; }
+            num += o * d;
+            den += o * o;
+        }
+        if (den == 0.0) { return 0.0; }
+        slope[axis] = num / den;
+    }
+    return inverseSqrt(1.0 + dot(slope, slope));
+}
+
 /** Piksel rzutu k w punkcie świata: kolor i maska wycinka (alfa ≥ 0.6 kryje, poniżej 0.5 nie). */
 fn sheetTexel(k: u32, point: vec3f) -> vec4f {
     let sample = textureSampleLevel(sheetTexture, sheetSampler, sheetUv(k, point), 0.0);
@@ -243,14 +286,9 @@ fn sheetSource(k: u32, world: vec3f) -> vec3f {
 }
 
 fn sheetSample(k: u32, world: vec3f, depthTest: bool) -> vec4f {
-    let view = sheetViews[k];
-    if (view.enabled == 0u) { return vec4f(0.0); }
-    let u = dot(world, view.right);
-    let depth = dot(world, view.forward) / ${2 * SHEET_EXTENT} + 0.5;
-    let ndc = vec2f(u, world.y) / ${SHEET_EXTENT};
-    let cell = clamp(vec2i((vec2f(ndc.x, -ndc.y) * 0.5 + 0.5) * ${SHEET_DEPTH_RES}.0), vec2i(0), vec2i(${SHEET_DEPTH_RES - 1}));
-    if (depth > textureLoad(viewDepth, cell, i32(k), 0) + ${SHEET_DEPTH_BIAS}) { return vec4f(0.0); }
+    if (sheetViews[k].enabled == 0u) { return vec4f(0.0); }
     let source = sheetSource(k, world);
+    if (sheetHidden(k, world) || sheetHidden(k, source)) { return vec4f(0.0); }
     let texel = sheetTexel(k, source);
     var cover = texel.a;
     // Obraz mówi o innej głębokości niż folia (pasmo włosów przed czołem, którego model nie ma): rzut nie kryje.
@@ -259,20 +297,16 @@ fn sheetSample(k: u32, world: vec3f, depthTest: bool) -> vec4f {
 }
 
 /**
- * Zwrócenie powierzchni do kamery rzutu k (cos) z gładkiej normalnej celu w najbliższym punkcie (bez znaku, bo
- * nawinięcie trójkątów celu bywa niespójne; tylną stronę odrzuca test zasłaniania), a bez celu pod folią z normalnej
- * folii (na zewnątrz). Normalna folii jest pochylona na jej załamaniach (rondo beretu, brwi, palce), choć cel pod nią
- * patrzy w kamerę (rzut gasł tam do tekstury Trellisa), a na płaskich trójkątach po upraszczaniu stała, więc granica
- * rzutu szła schodkami po trójkątach folii.
+ * Zwrócenie do kamery rzutu k w punkcie folii: z mapy widocznej powierzchni (\`seenFacing\`) w pikselu punktu, którego
+ * piksel bierze folia (\`sheetSource\`). Normalna folii jest pochylona na jej załamaniach (rondo beretu, brwi, palce),
+ * choć cel pod nią patrzy w kamerę, i stała na płaskich trójkątach po upraszczaniu (granica rzutu schodkami).
  */
-fn sheetFacing(k: u32, outward: vec3f, world: vec3f) -> f32 {
-    let forward = sheetViews[k].forward;
-    let n = targetNormal(world);
-    return select(-dot(outward, forward), abs(dot(n, forward)), dot(n, n) > 0.0);
+fn sheetFacing(k: u32, world: vec3f) -> f32 {
+    return seenFacing(k, sheetSource(k, world));
 }
 
-fn sheetCover(k: u32, outward: vec3f, world: vec3f) -> f32 {
-    return smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, sheetFacing(k, outward, world));
+fn sheetCover(k: u32, world: vec3f) -> f32 {
+    return smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, sheetFacing(k, world));
 }`;
 
 /**
@@ -294,10 +328,9 @@ let a = verts[t.a].pos;
 let b = verts[t.b].pos;
 let c = verts[t.c].pos;
 let p = (a + b + c) / 3.0;
-let outward = normalize(cross(b - a, c - a));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
     let sheet = sheetSample(k, p, true);
-    if (sheet.a * sheetCover(k, outward, p) < 0.5) { continue; }
+    if (sheet.a * sheetCover(k, p) < 0.5) { continue; }
     let texel = targetTexel(p);
     if (texel.a == 0.0) { continue; }
     atomicAdd(&sheetFitSums[0], 1u);
@@ -355,7 +388,7 @@ fn depthPoint(k: u32, i: u32) -> vec3f {
     let b = verts[t.b].pos;
     let c = verts[t.c].pos;
     let p = (a + b + c) / 3.0;
-    if (sheetSample(k, p, false).a * sheetCover(k, normalize(cross(b - a, c - a)), p) < 0.5) { return vec3f(0.0); }
+    if (sheetSample(k, p, false).a * sheetCover(k, p) < 0.5) { return vec3f(0.0); }
     let source = sheetSource(k, p);
     return vec3f(imageDepth(sheetUv(k, source)), dot(source, view.forward), 1.0);
 }
@@ -455,18 +488,16 @@ for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
  */
 const SHEET_COLOR = /* wgsl */ `
 if (camera.foilSource == ${FOIL.sheet}u) {
-    // Normalna z pochodnych wskazuje od oka, czyli do środka widocznej powierzchni.
-    let outward = -normal;
     var sum = vec3f(0.0);
     var weight = 0.0;
     var cover = 0.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
         let sheet = sheetSample(k, world, true);
-        let c = sheetFacing(k, outward, world);
+        let c = sheetFacing(k, world);
         let w = c * c * sheet.a;
         sum += w * sheet.rgb;
         weight += w;
-        cover = max(cover, sheetCover(k, outward, world) * sheet.a);
+        cover = max(cover, smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, c) * sheet.a);
     }
     let texel = targetTexel(world);
     let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
@@ -482,10 +513,9 @@ if (camera.foilSource == ${FOIL.model}u) {
 }
 if (camera.foilSource == ${FOIL.depth}u) {
     // Niezgodność głębi rzutu w heat: niebieski zgodne, czerwony od dwóch tolerancji (rzut wyłączony od 1.5); szary bez rzutu.
-    let outward = -normal;
     var mismatch = -1.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-        if (sheetSample(k, world, false).a * sheetCover(k, outward, world) < 0.5) { continue; }
+        if (sheetSample(k, world, false).a * sheetCover(k, world) < 0.5) { continue; }
         let source = sheetSource(k, world);
         mismatch = max(mismatch, sheetDepthMismatch(k, source, sheetUv(k, source)));
     }
@@ -671,7 +701,7 @@ export interface View {
 
 export class Renderer {
   readonly view: View = { active: "target", mode: 1, target: "appearance", foil: "glass" };
-  /** Mapy głębokości rzutów trzeba przeliczyć po zmianie celu albo arkusza. */
+  /** Mapę widocznego celu i dopasowania rzutów trzeba przeliczyć po zmianie celu, folii albo arkusza. */
   private sheetDirty = false;
   private sheetLoaded = false;
   private depth: GPUTexture | null = null;
@@ -708,7 +738,6 @@ export class Renderer {
     private readonly surface: {
       colors: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       uvs: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
-      normals: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       texture: ReturnType<Sandblaster<typeof $.t>["texture"]>;
     },
   ) {}
@@ -766,7 +795,6 @@ export class Renderer {
       buffer: resources.targetGap.gpu,
     });
     const targetUvs = engine.buffer(engine.type("vec2f"), { label: "targetUvs", count: LIMITS.MAX_TARGET_VERTS });
-    const targetNormals = engine.buffer(engine.type("vec4f"), { label: "targetNormals", count: LIMITS.MAX_TARGET_VERTS });
     const baseColor = engine.texture({
       label: "baseColor",
       size: [1, 1],
@@ -796,23 +824,25 @@ export class Renderer {
       format: "r32float",
       usage: GPUTextureUsage.COPY_DST,
     });
-    const viewDepth = engine.texture({
-      label: "viewDepth",
-      size: [SHEET_DEPTH_RES, SHEET_DEPTH_RES, SHEET_VIEWS],
+    // Rozmiar z obrazem arkusza (`setSheet`).
+    const sheetSeen = engine.texture({
+      label: "sheetSeen",
+      size: [1, 1, SHEET_VIEWS],
       format: "depth32float",
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
     const sheetDepth = engine.render({
-      label: "sheetDepth",
+      label: "sheetSeen",
       resources: {
-        verts: { resource: verts, buffer: { type: "read-only-storage" } },
-        tris: { resource: tris, buffer: { type: "read-only-storage" } },
+        targetVerts: { resource: targetVerts, buffer: { type: "read-only-storage" } },
+        targetTris: { resource: targetTris, buffer: { type: "read-only-storage" } },
         sheetViews: { resource: sheetViews, buffer: { type: "read-only-storage" } },
+        sheetTexture,
       },
       vertex: {
         params: engine.type({ vertexIndex: "vertex_index", instanceIndex: "instance_index" }),
         returns: engine.type({ position: "builtin_position" }),
-        code: SHEET_DEPTH_VERTEX,
+        code: SHEET_SEEN_VERTEX,
       },
       primitive: { topology: "triangle-list" },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
@@ -825,7 +855,6 @@ export class Renderer {
       targetVerts: { resource: targetVerts, buffer: { type: "read-only-storage" } },
       targetTris: { resource: targetTris, buffer: { type: "read-only-storage" } },
       targetUvs: { resource: targetUvs, buffer: { type: "read-only-storage" } },
-      targetNormals: { resource: targetNormals, buffer: { type: "read-only-storage" } },
       baseColor,
       baseSampler,
     } as const;
@@ -834,7 +863,7 @@ export class Renderer {
       sheetViews: { resource: sheetViews, buffer: { type: "read-only-storage" } },
       sheetTexture,
       sheetSampler,
-      viewDepth: { resource: viewDepth, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
+      sheetSeen: { resource: sheetSeen, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
       sheetImageDepth: { resource: sheetImageDepth, texture: { sampleType: "unfilterable-float" } },
       sheetFit: { resource: sheetFit, buffer: { type: "uniform" } },
     } as const;
@@ -877,7 +906,6 @@ export class Renderer {
         nearTri: surface.nearTri,
         targetVerts: surface.targetVerts,
         targetTris: surface.targetTris,
-        targetNormals: surface.targetNormals,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
         ...sheet,
@@ -894,7 +922,6 @@ export class Renderer {
         nearTri: surface.nearTri,
         targetVerts: surface.targetVerts,
         targetTris: surface.targetTris,
-        targetNormals: surface.targetNormals,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
         ...sheet,
@@ -1053,7 +1080,7 @@ export class Renderer {
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthReset, depthFit, depthHistogram, depthMedian, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: viewDepth }, camera, { colors: targetColors, uvs: targetUvs, normals: targetNormals, texture: baseColor });
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthReset, depthFit, depthHistogram, depthMedian, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1089,6 +1116,8 @@ export class Renderer {
     const { image } = sheet;
     if (texture.gpu.width !== image.width || texture.gpu.height !== image.height) {
       texture.resize([image.width, image.height]);
+      const fit = Math.min(1, SHEET_SEEN_MAX / Math.max(image.width, image.height));
+      this.sheet.depth.resize([Math.max(1, Math.round(image.width * fit)), Math.max(1, Math.round(image.height * fit)), SHEET_VIEWS]);
       this.engine.rebindResources();
     }
     if ("data" in image) {
@@ -1119,12 +1148,6 @@ export class Renderer {
   }
 
   /** Tekstura, gdy model ma UV i obraz; inaczej kolory wierzchołków; inaczej szarość. */
-  /** Normalne wierzchołków bieżącego celu (`vertexNormals`): pokrycie rzutu w `sheetFacing`. */
-  setTargetNormals(normals: Float32Array): void {
-    this.device.queue.writeBuffer(this.surface.normals.gpu, 0, normals);
-    if (this.sheetLoaded) this.sheetDirty = true;
-  }
-
   setAppearance({ colors, uvs, image }: Appearance): void {
     if (uvs && image) {
       this.device.queue.writeBuffer(this.surface.uvs.gpu, 0, uvs);
@@ -1207,7 +1230,7 @@ export class Renderer {
             },
             (pass) => {
               pass.setPipeline(this.sheet.depthProgram);
-              pass.drawIndirect(this.foil.draw, DRAW_ARGS_BYTES * (1 + k));
+              pass.draw(3 * triCount, 1, 0, k);
             },
           );
         }

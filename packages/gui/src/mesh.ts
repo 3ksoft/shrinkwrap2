@@ -39,29 +39,3 @@ export async function loadModel(url: string): Promise<TargetMesh> {
   if (!response.ok) throw new Error(`${response.status}: ${url}`);
   return parseModel(url, await response.arrayBuffer());
 }
-
-/**
- * Normalne wierzchołków jako suma normalnych trójkątów ważonych polem, jednostkowe; cztery liczby na wierzchołek
- * (`vec4f` w buforze renderera). Wierzchołki rozcięte na szwach UV mają każdy swoją normalną z własnych trójkątów.
- */
-export function vertexNormals(positions: Float32Array, indices: Uint32Array): Float32Array {
-  const out = new Float32Array((positions.length / 3) * 4);
-  for (let t = 0; t < indices.length; t += 3) {
-    const [a, b, c] = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
-    const [ux, uy, uz] = [positions[3 * b]! - positions[3 * a]!, positions[3 * b + 1]! - positions[3 * a + 1]!, positions[3 * b + 2]! - positions[3 * a + 2]!];
-    const [vx, vy, vz] = [positions[3 * c]! - positions[3 * a]!, positions[3 * c + 1]! - positions[3 * a + 1]!, positions[3 * c + 2]! - positions[3 * a + 2]!];
-    const [nx, ny, nz] = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
-    for (const v of [a, b, c]) {
-      out[4 * v] = out[4 * v]! + nx;
-      out[4 * v + 1] = out[4 * v + 1]! + ny;
-      out[4 * v + 2] = out[4 * v + 2]! + nz;
-    }
-  }
-  for (let v = 0; v < out.length; v += 4) {
-    const l = Math.hypot(out[v]!, out[v + 1]!, out[v + 2]!) || 1;
-    out[v] = out[v]! / l;
-    out[v + 1] = out[v + 1]! / l;
-    out[v + 2] = out[v + 2]! / l;
-  }
-  return out;
-}
