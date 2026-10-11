@@ -12,8 +12,8 @@
  * 4. wnętrze (bez `--silhouette`): szwy, mankiety i pasek leżą na modelu gdzie indziej niż na obrazie, a sylwetka tego
  *    nie widzi. Tekstura Trellisa powstała z tego obrazu, więc przepływ (`flow.py`, RAFT) obrazu wypieczonego z bieżącej
  *    siatki do tekstury celu w tym samym rzucie (`renderTexture`) mówi, gdzie co leży na modelu. FLOW_ROUNDS rund:
- *    przepływ, potem ten sam PBD z wierzchołkami wnętrza ciągniętymi do punktu z przepływu (tylko ważny), brzeg dalej
- *    do sylwetki,
+ *    przepływ uśredniony z odbiciem względem osi symetrii sylwetki celu i rozmyty (`regularizeFlow`), potem ten sam PBD
+ *    z wierzchołkami wnętrza ciągniętymi do punktu z przepływu (tylko ważny), brzeg dalej do sylwetki,
  * 5. wypiekanie: odkształcona siatka z UV z pozycji przed odkształceniem rysuje obraz i głębię od nowa →
  *    `<model>_aligned.png`, `<model>_aligned_depth.bin`; `sheet.json` wskazuje na nie, oryginały w `alignedFrom`.
  *
@@ -40,6 +40,13 @@ const CELL = 8;
 const FLOW_ITERATIONS = 400;
 const FLOW_PULL = 0.3;
 const FLOW_ROUNDS = 3;
+/**
+ * Rozmycie przepływu (px siatki pracy) i zasięg szukania osi symetrii (px), `regularizeFlow`. Sam przepływ wyginał proste
+ * krawędzie (klamra paska) i rysy twarzy do rozmytej, krzywej tekstury Trellisa; z odbiciem i rozmyciem 6 px przepływ
+ * resztkowy rośnie (agent_f mediana 1.2 → 2.0 px), bo obraz mniej goni błędy tekstury, a twarz i klamra trzymają kształt.
+ */
+const FLOW_SIGMA = 6;
+const SYMMETRY_SEARCH = 30;
 const FLOW_PROJECT = "~/Projects/laboratorium/ml-depth-pro";
 
 /** Trójkąty pokrywające środki pikseli w masce `out` (`w`×`h`, wartość 1). */
@@ -260,17 +267,82 @@ export function opticalFlow(image: Uint8Array, texture: Uint8Array, w: number, h
   return { flow, stats: JSON.parse(proc.stdout.toString().trim().split("\n").at(-1)!) as FlowStats };
 }
 
+/** Kolumna osi symetrii maski (`w`×`h`): największe pokrycie maski z jej odbiciem, co pół piksela w ±SYMMETRY_SEARCH od środka masy. */
+export function symmetryAxis(mask: Uint8Array, w: number, h: number) {
+  let [sx, n] = [0, 0];
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mask[y * w + x]) { sx += x + 0.5; n++; }
+  const center = sx / Math.max(n, 1);
+  let [best, axis] = [-1, center];
+  for (let a = Math.round(2 * (center - SYMMETRY_SEARCH)) / 2; a <= center + SYMMETRY_SEARCH; a += 0.5) {
+    let score = 0;
+    for (let y = 0; y < h; y += 2) {
+      for (let x = 0; x < w; x++) {
+        const m = Math.round(2 * a - x - 1);
+        if (mask[y * w + x] && m >= 0 && m < w && mask[y * w + m]) score++;
+      }
+    }
+    if (score > best) [best, axis] = [score, a];
+  }
+  return axis;
+}
+
+/**
+ * Przepływ uśredniony z odbiciem względem osi symetrii (`axis`, kolumna): F(x) ← ½(F(x) + M F(x)), M F(x) = (−F_x, F_y) w
+ * 2·axis − x. Postać i błąd Trellisa (mankiety, buty, pasek) są symetryczne, a szum RAFT nie: na osi składowa w bok
+ * znika (twarz, klamra się nie wyginają), gdzie indziej szum spada, a gdzie przepływ jest ważny po jednej stronie, bierze
+ * się z niej. Potem rozmycie gaussem `sigma` px ważone ważnością (trzy przebiegi pudełka).
+ */
+export function regularizeFlow(flow: Float32Array, w: number, h: number, axis: number | null, sigma: number) {
+  const plane = w * h;
+  const out = new Float32Array(3 * plane);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = y * w + x;
+      const own = flow[2 * plane + k]! > 0.5;
+      let [dx, dy, wsum] = [own ? flow[k]! : 0, own ? flow[plane + k]! : 0, own ? 1 : 0];
+      if (axis !== null) {
+        const m = Math.round(2 * axis - x - 1);
+        if (m >= 0 && m < w && flow[2 * plane + y * w + m]! > 0.5) {
+          dx -= flow[y * w + m]!;
+          dy += flow[plane + y * w + m]!;
+          wsum++;
+        }
+      }
+      if (wsum > 0) { out[k] = dx / wsum; out[plane + k] = dy / wsum; out[2 * plane + k] = 1; }
+    }
+  }
+  if (sigma <= 0) return out;
+  // Trzy przebiegi pudełka o promieniu r ≈ gauss σ = r (wariancja 3 · ((2r + 1)² − 1) / 12).
+  const r = Math.max(1, Math.round(sigma));
+  const box = (src: Float32Array) => {
+    const tmp = new Float32Array(plane), dst = new Float32Array(plane);
+    for (let y = 0; y < h; y++) { let acc = 0; for (let x = -r; x <= r; x++) acc += src[y * w + Math.min(w - 1, Math.max(0, x))]!; for (let x = 0; x < w; x++) { tmp[y * w + x] = acc / (2 * r + 1); acc += src[y * w + Math.min(w - 1, x + r + 1)]! - src[y * w + Math.max(0, x - r)]!; } }
+    for (let x = 0; x < w; x++) { let acc = 0; for (let y = -r; y <= r; y++) acc += tmp[Math.min(h - 1, Math.max(0, y)) * w + x]!; for (let y = 0; y < h; y++) { dst[y * w + x] = acc / (2 * r + 1); acc += tmp[Math.min(h - 1, y + r + 1) * w + x]! - tmp[Math.max(0, y - r) * w + x]!; } }
+    return dst;
+  };
+  let [a, b, c] = [out.subarray(0, plane).map((v, k) => v * out[2 * plane + k]!), out.subarray(plane, 2 * plane).map((v, k) => v * out[2 * plane + k]!), out.slice(2 * plane)];
+  for (let p = 0; p < 3; p++) [a, b, c] = [box(a), box(b), box(c)];
+  const smooth = new Float32Array(3 * plane);
+  for (let k = 0; k < plane; k++) {
+    if (c[k]! < 0.2 || !out[2 * plane + k]) continue;
+    smooth[k] = a[k]! / c[k]!;
+    smooth[plane + k] = b[k]! / c[k]!;
+    smooth[2 * plane + k] = 1;
+  }
+  return smooth;
+}
+
 /**
  * Rundy drugiego etapu: przepływ obrazu wypieczonego z bieżącej siatki (`rgba`, `W`×`H`) do tekstury celu w rzucie
  * (`rendered`, RGBA `w`×`h`), potem `alignMesh` z `refine`. `log` dostaje statystyki przepływu przed każdą
  * rundą i po ostatniej (runda FLOW_ROUNDS to przepływ resztkowy).
  */
-export function refineByFlow(imageMask: Uint8Array, targetMask: Uint8Array, w: number, h: number, aligned: Aligned, rgba: Float32Array, W: number, H: number, rendered: Uint8Array, log: (round: number, a: Aligned, stats: FlowStats) => void) {
+export function refineByFlow(imageMask: Uint8Array, targetMask: Uint8Array, w: number, h: number, aligned: Aligned, rgba: Float32Array, W: number, H: number, rendered: Uint8Array, log: (round: number, a: Aligned, stats: FlowStats) => void, axis: number | null = null) {
   for (let round = 0; ; round++) {
     const { flow, stats } = opticalFlow(bakeRgba(aligned, w, h, rgba, W, H), rendered, w, h);
     log(round, aligned, stats);
     if (round === FLOW_ROUNDS) return aligned;
-    aligned = alignMesh(imageMask, targetMask, w, h, { start: aligned, flow });
+    aligned = alignMesh(imageMask, targetMask, w, h, { start: aligned, flow: regularizeFlow(flow, w, h, axis, FLOW_SIGMA) });
   }
 }
 
@@ -366,11 +438,13 @@ if (import.meta.main) {
     const toward = Float32Array.from({ length: model.positions.length / 3 }, (_, i) =>
       -(model.positions[3 * i]! * view.forward[0] + model.positions[3 * i + 1]! * view.forward[1] + model.positions[3 * i + 2]! * view.forward[2]));
     const rendered = renderTexture(targetPoints, toward, model.indices, model.uvs, texture, tw, th, w, h);
+    const axis = symmetryAxis(targetMask, w, h);
+    console.log(`oś symetrii sylwetki celu: kolumna ${axis?.toFixed(1) ?? "-"} z ${w}`);
     aligned = refineByFlow(imageMask, targetMask, w, h, aligned, rgba, W, H, rendered, (round, a, stats) => {
       if (round > 0) report(`po rundzie ${round} (${a.pulled} wierzchołków wnętrza)`, a, started);
       console.log(`${round < FLOW_ROUNDS ? "" : "reszta: "}${formatFlow(stats)}`);
       started = performance.now();
-    });
+    }, axis);
   }
 
   // Nazwy od modelu: ten sam obraz wyrównuje się inaczej do każdego modelu (TRELLIS.2, Pixal3D).

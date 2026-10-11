@@ -6,7 +6,7 @@
 // (więzy krawędzi i pól trzymają rozmiar trójkątów, więc mogłoby zostać przy brzegu; wychodzi ×1.056–1.058 w każdym pasie).
 // Przepływ (`refineByFlow`, RAFT na GPU przez uv): ta sama sylwetka, a pas w teksturze celu niżej o SHIFT px, w innych
 // barwach i rozmyty. Środek pasa w wypieczonym obrazie ma wylądować na środku pasa tekstury, obrys zostać na celu.
-import { alignMesh, bakeRgba, coverage, formatFlow, rasterize, refineByFlow } from "../align";
+import { alignMesh, bakeRgba, coverage, formatFlow, rasterize, refineByFlow, regularizeFlow, symmetryAxis } from "../align";
 
 const S = 1024;
 const ellipse = (cx: number, cy: number, a: number, b: number) => {
@@ -75,7 +75,8 @@ for (const c of [
   const texture = paint((y) => SHIFT * Math.exp(-(((y - mid) / WIDTH) ** 2)), [170, 160, 140], [90, 70, 60], 4);
   const t0 = performance.now();
   const flows: string[] = [];
-  const a = refineByFlow(image, image, S, S, alignMesh(image, image, S, S), Float32Array.from(source), S, S, texture, (round, _, stats) => flows.push(`${round}: ${formatFlow(stats)}`));
+  let scale = 1;
+  const a = refineByFlow(image, image, S, S, alignMesh(image, image, S, S), Float32Array.from(source), S, S, texture, (round, _, stats) => { flows.push(`${round}: ${formatFlow(stats)}`); scale = Math.min(scale, stats.scale); });
   // Środek pasa w kolumnach środka dysku: średnia wiersza ważona ciemnieniem ponad wzór, mediana po kolumnach. Wzór
   // w pasie przesuwa średnią, więc przesunięcie liczy się względem środka pasa w obrazie źródłowym tą samą miarą.
   const stripeCenter = (img: ArrayLike<number>) => {
@@ -99,9 +100,43 @@ for (const c of [
   const mask = new Uint8Array(S * S);
   rasterize(a.x, a.indices, S, S, mask);
   const cov = coverage(mask, image);
-  check(Math.abs(center - expected) <= 1.5 && cov.onlyTarget <= 0.01 && cov.onlyImage <= 0.01 && a.flipped === 0,
-    `przepływ, pas niżej o ${SHIFT} px: środek pasa ${center.toFixed(2)} (oczekiwany ${expected.toFixed(2)}, przed ${before.toFixed(2)}), pole celu poza siatką ${(100 * cov.onlyTarget).toFixed(2)} %, siatki poza celem ${(100 * cov.onlyImage).toFixed(2)} %, odwrócone ${a.flipped}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
+  // Przy braku pamięci GPU flow.py liczy w połowie rozdzielczości: pas przesuwa się wtedy o ok. 2.3 px za mało.
+  const tolerance = scale < 1 ? 2.5 : 1.5;
+  check(Math.abs(center - expected) <= tolerance && cov.onlyTarget <= 0.01 && cov.onlyImage <= 0.01 && a.flipped === 0,
+    `przepływ, pas niżej o ${SHIFT} px: środek pasa ${center.toFixed(2)} (oczekiwany ${expected.toFixed(2)} ± ${tolerance}, przed ${before.toFixed(2)}, przepływ w ${scale} rozdzielczości), pole celu poza siatką ${(100 * cov.onlyTarget).toFixed(2)} %, siatki poza celem ${(100 * cov.onlyImage).toFixed(2)} %, odwrócone ${a.flipped}, ${((performance.now() - t0) / 1000).toFixed(1)} s`);
   for (const line of flows) console.log(`     runda ${line}`);
+}
+{
+  // Oś symetrii: elipsa ze środkiem w x = 300.5 (granica pikseli) daje kolumnę 300.5. Odbicie: pole symetryczne
+  // F = (s · (x − a), t · y) zostaje, a szum parzysty względem osi w składowej x (N(2a − x) = N(x)) znika dokładnie.
+  // Rozmycie: pole stałe zostaje stałe (do brzegu ważności).
+  const [w, h] = [600, 200];
+  const mask = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (((x + 0.5 - 300.5) / 150) ** 2 + ((y + 0.5 - 100) / 80) ** 2 <= 1) mask[y * w + x] = 1;
+  const axis = symmetryAxis(mask, w, h);
+  check(axis === 300.5, `oś symetrii elipsy: kolumna ${axis} (oczekiwana 300.5)`);
+  const plane = w * h;
+  const flow = new Float32Array(3 * plane);
+  const truth = (x: number, y: number) => [0.02 * (x + 0.5 - axis), 0.01 * (y + 0.5)];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const k = y * w + x;
+      if (!mask[k]) continue;
+      const noise = 3 * Math.sin(Math.abs(x + 0.5 - axis) / 5) * Math.cos(y / 7);
+      const [fx, fy] = truth(x, y);
+      [flow[k], flow[plane + k], flow[2 * plane + k]] = [fx! + noise, fy!, 1];
+    }
+  }
+  const sym = regularizeFlow(flow, w, h, axis, 0);
+  let worst = 0;
+  for (let k = 0; k < plane; k++) if (sym[2 * plane + k]) { const [fx, fy] = truth(k % w, Math.floor(k / w)); worst = Math.max(worst, Math.abs(sym[k]! - fx!), Math.abs(sym[plane + k]! - fy!)); }
+  check(worst < 1e-4, `odbicie przepływu: pole symetryczne zostaje, szum parzysty znika (błąd ${worst.toExponential(1)} px)`);
+  const constant = new Float32Array(3 * plane);
+  for (let k = 0; k < plane; k++) if (mask[k]) [constant[k], constant[plane + k], constant[2 * plane + k]] = [2, -1, 1];
+  const blurred = regularizeFlow(constant, w, h, null, 6);
+  let drift = 0;
+  for (let k = 0; k < plane; k++) if (blurred[2 * plane + k]) drift = Math.max(drift, Math.abs(blurred[k]! - 2), Math.abs(blurred[plane + k]! + 1));
+  check(drift < 1e-4, `rozmycie przepływu: pole stałe zostaje (błąd ${drift.toExponential(1)} px)`);
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);
