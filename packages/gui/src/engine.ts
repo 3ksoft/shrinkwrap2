@@ -398,6 +398,12 @@ export async function createEngine() {
           // Owijanie: wierzchołki z masą i górna granica kontaktu, krawędź → trójkąty dla normalnych, potem podstepy:
           // krawędzie skrócone względem obecnej długości, ssanie w stronę celu, iteracje Jacobiego więzów krawędzi z kontaktem
           // po każdej i kontakt cięciw; na końcu długości spoczynkowe z nowych pozycji.
+          // Wierzchołki bez masy wśród owiniętych sąsiadów: w dół na ich odległość od celu (kolce). Po owijaniu i drugi raz
+          // po upraszczaniu, które scala wierzchołki i zostawia nowe kolce.
+          const settle = () => {
+            pass.run(programs.settleHeld, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          };
           const wrapping = () => {
             pass.run(programs.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
@@ -414,12 +420,14 @@ export async function createEngine() {
               pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
               pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             }
+            settle();
             pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
           };
           // Dociąganie na offset owijaniem (przed upraszczaniem) albo krokiem do najbliższego punktu.
           const nearest = pull && !wrap;
           if (pull && wrap) wrapping();
           if (!nearest && simplify) simplification();
+          if (pull && wrap && simplify) settle();
           if (nearest) {
             // Krok do najbliższego punktu celu na offsecie, uśredniony z sąsiadami (bez fałd na nierównościach
             // drobniejszych niż krok siatki), potem zapas dla więzu cięciw.

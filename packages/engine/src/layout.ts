@@ -162,6 +162,7 @@ export const SHADER_NAMES = [
   "floodAxis",
   "carveView",
   "widenAir",
+  "settleHeld",
   "repairMud",
   "seedNearAir",
   "jumpFlood",

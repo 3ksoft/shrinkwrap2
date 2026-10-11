@@ -30,10 +30,10 @@ const RESOLUTIONS = [16, 32, 64, 96, 128, 160, 192, 256];
 /** Najdrobniejsza kratka: siatka adaptacyjna scala ją tam, gdzie powierzchnia jest płaska albo zakryta. */
 const res = ref(256);
 /** Siatka folii: jednolita albo adaptacyjna (grubsza tam, gdzie cel jest mało widoczny). */
-const meshKind = ref<"uniform" | "adaptive">("uniform");
+const meshKind = ref<"uniform" | "adaptive">("adaptive");
 /** Dociąganie folii do celu: odległość w h albo wyłączone (folia na skinie). */
 const PULLS = [0.5, 0.25, 0.1];
-const pullOffset = ref<number | null>(null);
+const pullOffset = ref<number | null>(0.1);
 watch(pullOffset, (value) => {
   sw?.setPull(value);
   void rebuildFoil();
@@ -82,7 +82,7 @@ watch(tolerance, (value) => {
   void rebuildFoil();
 });
 /** Błotko: flood z brzegu kratki albo rzeźbienie liniami prostymi z rzutów. */
-const mudKind = ref<"flood" | "views">("flood");
+const mudKind = ref<"flood" | "views">("views");
 watch(mudKind, (kind) => {
   sw?.setMud(kind);
   void rebuildFoil();
@@ -179,6 +179,10 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
     camera.reset();
     status.value = `${name} · ${mesh.positions.length / 3} vertices · ${triCount} triangles`;
     await loadSheet(url, mesh);
+    // Widok po wczytaniu: aktywna folia, cel ukryty, folia w barwach arkusza, bez arkusza w teksturze celu, bez niej kryjąca.
+    ui.view.active = "foil";
+    ui.view.target = "hidden";
+    ui.view.foil = sheetAvailable.value ? "sheet" : image && mesh.uvs ? "model" : "solid";
     analysis.value = await sw.analyzeTarget();
     await rebuildFoil();
   } catch (e) {
@@ -315,6 +319,17 @@ onMounted(async () => {
   window.addEventListener("keydown", onKey);
   try {
     sw = await createEngine();
+    // Ustawienia budowy z panelu: watch działa dopiero na zmianę, więc stan początkowy idzie do silnika tu.
+    sw.setMud(mudKind.value);
+    sw.setAdaptive(meshKind.value === "adaptive");
+    sw.setPull(pullOffset.value);
+    sw.setWrap(wrapOn.value);
+    sw.setRelax(relaxOn.value);
+    sw.setCollapse(collapseOn.value);
+    sw.setRepair(repairOn.value);
+    sw.setSimplify(simplifyOn.value);
+    sw.setFlip(flipOn.value);
+    sw.setAdaptTolerance(tolerance.value);
     renderer = await Renderer.create(sw, canvas.value!);
     attachPointer(canvas.value!);
     frame = requestAnimationFrame(loop);

@@ -319,6 +319,8 @@ export const wrapPasses = (): [string, PassBody][] => [
     ["chordFoil", (pass) => pass.run(p.chordFoil, { indirectBuffer: r.triDispatch })],
     ["pushFoil", (pass) => pass.run(p.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
   ]),
+  ["settleHeld", (pass) => pass.run(p.settleHeld, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
   ["restEdges", (pass) => pass.run(p.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
 ];
 

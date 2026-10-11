@@ -844,6 +844,17 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       targetBinTris: read(targetBinTris),
       wrapVerts,
     }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear", "wrap"] }),
+    settleHeld: program("settleHeld", {
+      params: uniform(params),
+      counts,
+      verts,
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edges: read(edges),
+      nearTri,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+    }, { params: wideParams, includes: ["geometry", "grid", "pull"] }),
     clearContact: program("clearContact", { contactStats }),
     measureContact: program("measureContact", {
       params: uniform(params),
