@@ -39,8 +39,8 @@ export interface Appearance {
 
 /** Źródło koloru w shaderze: `RenderCamera.colorSource`. */
 const COLOR = { gray: 0, vertex: 1, texture: 2, visibility: 3, gap: 4 } as const;
-/** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza, kryjąca, w kolorach pokrycia albo w teksturze celu. */
-const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3, model: 4 } as const;
+/** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza, kryjąca, w kolorach pokrycia, w teksturze celu albo w niezgodności głębi rzutu. */
+const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3, model: 4, depth: 5 } as const;
 /** `RenderCamera.activeObject`: obiekt, którego dotyczy zaznaczenie. */
 const OBJECT = { target: 0, foil: 1 } as const;
 /** Bajty rekordu `DrawArgs` w `triDraw`. */
@@ -54,9 +54,19 @@ const DRAW_ARGS_BYTES = 16;
 const SHEET_DEPTH_RES = 1024;
 const SHEET_EXTENT = 1.1;
 /** Zwężenie maski rzutu w jednostkach modelu. */
-const SHEET_ERODE = 0.02;
+const SHEET_ERODE = 0.005;
 /** Zapas testu głębokości w jednostkach [0, 1], ok. 0.01 jednostki modelu. */
 const SHEET_DEPTH_BIAS = 0.005;
+/** Dopasowanie i test głębi obrazu (niżej, `SHEET_DEPTH_FIT`): sumy na rzut, wątki grupy, koszyki histogramu reszt, rundy,
+ * próg przyjęcia próbki i tolerancja testu w rozrzutach, najmniejsza tolerancja w jednostkach modelu. */
+const SHEET_DEPTH_SUMS = 6;
+const SHEET_DEPTH_GROUP = 128;
+const SHEET_DEPTH_BINS = 64;
+const SHEET_DEPTH_BIN = 0.004;
+const SHEET_DEPTH_ROUNDS = 3;
+const SHEET_DEPTH_INLIER = 2.5;
+const SHEET_DEPTH_TOLERANCE = 3;
+const SHEET_DEPTH_FLOOR = 0.01;
 
 const SHEET_DEPTH_VERTEX = /* wgsl */ `
 let tri = tris[vertexIndex / 3u];
@@ -66,12 +76,11 @@ let view = sheetViews[instanceIndex];
 out.position = vec4f(dot(world, view.right) / ${SHEET_EXTENT}, world.y / ${SHEET_EXTENT}, dot(world, view.forward) / ${2 * SHEET_EXTENT} + 0.5, 1.0);`;
 
 /**
- * Tekstura celu w najbliższym punkcie celu. `nearTri` (splat w `buildFoil`) daje najbliższy trójkąt
- * środka komórki w pasie przy celu; z ośmiu komórek wokół punktu wygrywa trójkąt najbliższy samemu
- * punktowi, a kolor to tekstura w rzucie punktu na ten trójkąt. Alfa 0: poza pasem (korek nad
- * wypełnioną wnęką) nie ma trójkąta.
+ * Najbliższy punkt celu. `nearTri` (splat w `buildFoil`) daje najbliższy trójkąt środka komórki w pasie przy celu; z
+ * ośmiu komórek wokół punktu wygrywa trójkąt najbliższy samemu punktowi. w = 0: poza pasem (korek nad wypełnioną
+ * wnęką) nie ma trójkąta.
  */
-const TARGET_TEXEL = /* wgsl */ `
+const TARGET_POINT = /* wgsl */ `
 fn closestBary(p: vec3f, a: vec3f, b: vec3f, c: vec3f) -> vec3f {
     let ab = b - a;
     let ac = c - a;
@@ -106,12 +115,12 @@ fn closestBary(p: vec3f, a: vec3f, b: vec3f, c: vec3f) -> vec3f {
     return vec3f(1.0 - (vb + vc) * inv, vb * inv, vc * inv);
 }
 
-fn targetTexel(p: vec3f) -> vec4f {
+/** Najbliższy punkt celu (xyz, w = 1) z wierzchołkami i barycentrykami trójkąta; w = 0 bez trójkąta. */
+fn targetHit(p: vec3f, ids: ptr<function, vec3u>, bary: ptr<function, vec3f>) -> vec4f {
     let r = i32(params.res);
     let base = vec3<i32>(floor((p - params.origin) / params.h - 0.5));
     var best = 1e30;
-    var ids = vec3u(0u);
-    var bary = vec3f(0.0);
+    var point = p;
     for (var k = 0u; k < 8u; k++) {
         let cell = base + vec3<i32>(vec3u(k & 1u, (k >> 1u) & 1u, k >> 2u));
         if (any(cell < vec3<i32>(0)) || any(cell >= vec3<i32>(r))) { continue; }
@@ -128,35 +137,98 @@ fn targetTexel(p: vec3f) -> vec4f {
         let d = distance(p, w.x * a + w.y * b + w.z * c);
         if (d < best) {
             best = d;
-            ids = vec3u(tri.a, tri.b, tri.c);
-            bary = w;
+            *ids = vec3u(tri.a, tri.b, tri.c);
+            *bary = w;
+            point = w.x * a + w.y * b + w.z * c;
         }
     }
-    if (best == 1e30) { return vec4f(0.0); }
+    return vec4f(point, select(0.0, 1.0, best < 1e30));
+}
+
+fn targetPoint(p: vec3f) -> vec4f {
+    var ids = vec3u(0u);
+    var bary = vec3f(0.0);
+    return targetHit(p, &ids, &bary);
+}
+
+/** Normalna najbliższego trójkąta celu (jednostkowa, znak z nawinięcia); 0 bez trójkąta. */
+fn targetNormal(p: vec3f) -> vec3f {
+    var ids = vec3u(0u);
+    var bary = vec3f(0.0);
+    if (targetHit(p, &ids, &bary).w == 0.0) { return vec3f(0.0); }
+    let a = unpack_target_vertex(targetVerts[ids.x]);
+    let b = unpack_target_vertex(targetVerts[ids.y]);
+    let c = unpack_target_vertex(targetVerts[ids.z]);
+    let n = cross(vec3f(b.x, b.y, b.z) - vec3f(a.x, a.y, a.z), vec3f(c.x, c.y, c.z) - vec3f(a.x, a.y, a.z));
+    let l = length(n);
+    return select(vec3f(0.0), n / l, l > 1e-20);
+}`;
+
+/** Tekstura celu w najbliższym punkcie celu (`targetHit`), w rzucie punktu na trójkąt; alfa 0 bez trójkąta. */
+const TARGET_TEXEL = /* wgsl */ `
+fn targetTexel(p: vec3f) -> vec4f {
+    var ids = vec3u(0u);
+    var bary = vec3f(0.0);
+    if (targetHit(p, &ids, &bary).w == 0.0) { return vec4f(0.0); }
     let uv = bary.x * targetUvs[ids.x] + bary.y * targetUvs[ids.y] + bary.z * targetUvs[ids.z];
     return vec4f(textureSampleLevel(baseColor, baseSampler, uv, 0.0).rgb, 1.0);
 }`;
 
 /**
  * Piksel rzutu k w punkcie folii: kolor i krycie, 0 gdy rzut jest wyłączony albo punkt zasłania inna
- * część folii (test głębokości). Tło (alfa ~0) i obwódka po kluczu (alfa częściowa, kolor z resztką
- * tła) nie kryją. Maska jest zwężona o SHEET_ERODE: folia leży skin nad celem, więc przy brzegu
- * sylwetki trafia już w obwódkę. Pokrycie rzutu to krycie razy rampa po cos między normalną (na
- * zewnątrz) a kierunkiem do kamery rzutu, od 0.4 do 0.7.
+ * część folii (test głębokości). Obraz jest zarejestrowany do celu, a folia leży skin nad nim, na palcach sklejonych
+ * błotkiem grubiej: tam, gdzie folia wystaje poza sylwetkę celu, piksel bierze najbliższy punkt celu (`sheetSource`),
+ * inaczej rzut wychodził za mały (dłoń z obrazu w środku szerszej rękawicy folii). Tło (alfa ~0) nie kryje. Pokrycie rzutu to krycie razy rampa po zwróceniu powierzchni do kamery
+ * rzutu (`sheetFacing`), od 0.4 do 0.7.
  */
 const SHEET_SAMPLE = /* wgsl */ `
-fn sheetSample(k: u32, world: vec3f) -> vec4f {
+/**
+ * Punkt świata w rzucie k jako współrzędne obrazu arkusza w [0, 1]². Przy \`distance\` > 0 rzut perspektywiczny: skala
+ * rośnie ku kamerze jak distance / (distance − z), z = −forward · punkt. Test zasłaniania (\`viewDepth\`) zostaje
+ * ortograficzny.
+ */
+fn sheetUv(k: u32, world: vec3f) -> vec2f {
     let view = sheetViews[k];
-    if (view.enabled == 0u) { return vec4f(0.0); }
     let u = dot(world, view.right);
-    let depth = dot(world, view.forward) / ${2 * SHEET_EXTENT} + 0.5;
-    let ndc = vec2f(u, world.y) / ${SHEET_EXTENT};
-    let cell = clamp(vec2i((vec2f(ndc.x, -ndc.y) * 0.5 + 0.5) * ${SHEET_DEPTH_RES}.0), vec2i(0), vec2i(${SHEET_DEPTH_RES - 1}));
-    if (depth > textureLoad(viewDepth, cell, i32(k), 0) + ${SHEET_DEPTH_BIAS}) { return vec4f(0.0); }
+    var scale = view.scale;
+    if (view.distance > 0.0) { scale *= view.distance / (view.distance + dot(world, view.forward)); }
+    let pixel = vec2f(view.pixel.x + (u - view.plane.x) * scale, view.pixel.y - (world.y - view.plane.y) * scale);
+    return pixel / vec2f(textureDimensions(sheetTexture));
+}
+
+/** Głębia obrazu (względna, większa bliżej) w punkcie obrazu, dwuliniowo (r32float nie ma filtrowania). */
+fn imageDepth(uv: vec2f) -> f32 {
+    let size = vec2i(textureDimensions(sheetImageDepth));
+    let f = uv * vec2f(size) - 0.5;
+    let i = vec2i(floor(f));
+    let t = f - floor(f);
+    let last = size - vec2i(1);
+    let d00 = textureLoad(sheetImageDepth, clamp(i, vec2i(0), last), 0).r;
+    let d10 = textureLoad(sheetImageDepth, clamp(i + vec2i(1, 0), vec2i(0), last), 0).r;
+    let d01 = textureLoad(sheetImageDepth, clamp(i + vec2i(0, 1), vec2i(0), last), 0).r;
+    let d11 = textureLoad(sheetImageDepth, clamp(i + vec2i(1, 1), vec2i(0), last), 0).r;
+    return mix(mix(d00, d10, t.x), mix(d01, d11, t.x), t.y);
+}
+
+/**
+ * Niezgodność głębi rzutu k w punkcie folii: odległość głębi punktu od głębi obrazu po dopasowaniu
+ * (\`sheetFit.depthScale\`, \`depthOffset\`) przez tolerancję: SHEET_DEPTH_TOLERANCE rozrzutu dopasowania,
+ * najmniej SHEET_DEPTH_FLOOR. 0 bez głębi obrazu albo bez dopasowania (rozrzut ≤ 0).
+ */
+fn sheetDepthMismatch(k: u32, world: vec3f, uv: vec2f) -> f32 {
+    let view = sheetViews[k];
+    let spread = sheetFit.depthSpread[k];
+    if (view.depth == 0u || spread <= 0.0) { return 0.0; }
+    let predicted = sheetFit.depthScale[k] * imageDepth(uv) + sheetFit.depthOffset[k];
+    return abs(dot(world, view.forward) - predicted) / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
+}
+
+/** Piksel rzutu k w punkcie świata: kolor i maska wycinka zwężona o SHEET_ERODE (alfa ≥ 0.9 kryje). */
+fn sheetTexel(k: u32, point: vec3f) -> vec4f {
     let dims = vec2f(textureDimensions(sheetTexture));
-    let pixel = vec2f(view.pixel.x + (u - view.plane.x) * view.scale, view.pixel.y - (world.y - view.plane.y) * view.scale);
+    let pixel = sheetUv(k, point) * dims;
     let sample = textureSampleLevel(sheetTexture, sheetSampler, pixel / dims, 0.0);
-    let e = ${SHEET_ERODE} * view.scale;
+    let e = ${SHEET_ERODE} * sheetViews[k].scale;
     let edge = min(
         min(textureSampleLevel(sheetTexture, sheetSampler, (pixel + vec2f(e, 0.0)) / dims, 0.0).a,
             textureSampleLevel(sheetTexture, sheetSampler, (pixel - vec2f(e, 0.0)) / dims, 0.0).a),
@@ -165,8 +237,46 @@ fn sheetSample(k: u32, world: vec3f) -> vec4f {
     return vec4f(sample.rgb, smoothstep(0.9, 1.0, min(sample.a, edge)));
 }
 
-fn sheetCover(k: u32, outward: vec3f) -> f32 {
-    return smoothstep(0.4, 0.7, -dot(outward, sheetViews[k].forward));
+/**
+ * Punkt, którego piksel bierze punkt folii: sam punkt folii, a gdy jego piksel wypada poza wycinek (folia wystaje poza
+ * sylwetkę celu), najbliższy punkt celu. Wszędzie najbliższy punkt celu brał w zagłębieniach (oczodoły, boki nosa)
+ * piksel z grzbietu obok i rozmywał rysy; rzut wzdłuż osi trafia w ten sam piksel co widoczny punkt celu pod folią.
+ */
+fn sheetSource(k: u32, world: vec3f) -> vec3f {
+    if (sheetTexel(k, world).a >= 0.5) { return world; }
+    let at = targetPoint(world);
+    return select(world, at.xyz, at.w > 0.0);
+}
+
+fn sheetSample(k: u32, world: vec3f, depthTest: bool) -> vec4f {
+    let view = sheetViews[k];
+    if (view.enabled == 0u) { return vec4f(0.0); }
+    let u = dot(world, view.right);
+    let depth = dot(world, view.forward) / ${2 * SHEET_EXTENT} + 0.5;
+    let ndc = vec2f(u, world.y) / ${SHEET_EXTENT};
+    let cell = clamp(vec2i((vec2f(ndc.x, -ndc.y) * 0.5 + 0.5) * ${SHEET_DEPTH_RES}.0), vec2i(0), vec2i(${SHEET_DEPTH_RES - 1}));
+    if (depth > textureLoad(viewDepth, cell, i32(k), 0) + ${SHEET_DEPTH_BIAS}) { return vec4f(0.0); }
+    let source = sheetSource(k, world);
+    let texel = sheetTexel(k, source);
+    var cover = texel.a;
+    // Obraz mówi o innej głębokości niż folia (pasmo włosów przed czołem, którego model nie ma): rzut nie kryje.
+    if (depthTest) { cover *= 1.0 - smoothstep(1.0, 1.5, sheetDepthMismatch(k, source, sheetUv(k, source))); }
+    return vec4f(texel.rgb, cover);
+}
+
+/**
+ * Zwrócenie powierzchni do kamery rzutu k (cos): większe z normalnej folii (na zewnątrz) i normalnej najbliższego
+ * trójkąta celu (bez znaku, bo nawinięcie trójkątów celu bywa niespójne; tylną stronę odrzuca test zasłaniania). Na
+ * załamaniach folii (rondo beretu, brwi, palce) jej normalna jest pochylona, choć cel pod nią patrzy w kamerę, i rzut
+ * gasł tam do tekstury Trellisa (ciemne pasma).
+ */
+fn sheetFacing(k: u32, outward: vec3f, world: vec3f) -> f32 {
+    let forward = sheetViews[k].forward;
+    return max(-dot(outward, forward), abs(dot(targetNormal(world), forward)));
+}
+
+fn sheetCover(k: u32, outward: vec3f, world: vec3f) -> f32 {
+    return smoothstep(0.4, 0.7, sheetFacing(k, outward, world));
 }`;
 
 /**
@@ -190,8 +300,8 @@ let c = verts[t.c].pos;
 let p = (a + b + c) / 3.0;
 let outward = normalize(cross(b - a, c - a));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-    let sheet = sheetSample(k, p);
-    if (sheet.a * sheetCover(k, outward) < 0.5) { continue; }
+    let sheet = sheetSample(k, p, true);
+    if (sheet.a * sheetCover(k, outward, p) < 0.5) { continue; }
     let texel = targetTexel(p);
     if (texel.a == 0.0) { continue; }
     atomicAdd(&sheetFitSums[0], 1u);
@@ -227,6 +337,121 @@ sheetFit.offset = offset;
 for (var i = 0u; i < ${SHEET_FIT_SUMS}u; i++) { atomicStore(&sheetFitSums[i], 0u); }`;
 
 /**
+ * Dopasowanie głębi obrazu do folii, osobno na rzut: głębia folii d (wzdłuż osi rzutu) ≈ a · v + b, v to głębia
+ * obrazu z Depth Anything (względna, afiniczna). Próbki jak w dopasowaniu barw: środki trójkątów, które rzut
+ * pokrywa (`depthPoint`). Najmniejsze kwadraty z sum n, Σv, Σv², Σd, Σvd, Σd² w f32: jedna grupa SHEET_DEPTH_GROUP
+ * wątków, każdy sumuje swoje trójkąty, potem drzewo w pamięci grupy i prosta w wątku 0. Sumy atomowe w stałym
+ * przecinku obciążały prostą: głębia obrazu jest gładka, więc błędy zaokrągleń v² i vd się nie znoszą (sfera przy
+ * res 128: nachylenie o 2 % za płaskie). Pierwsze dopasowanie bierze wszystkie próbki, potem SHEET_DEPTH_ROUNDS
+ * rund: histogram |reszt| (SHEET_DEPTH_BINS koszyków po SHEET_DEPTH_BIN, atomowo) daje odporny rozrzut
+ * 1.4826 · mediana, a dopasowanie bierze tylko próbki w SHEET_DEPTH_INLIER takiego rozrzutu (najmniej
+ * SHEET_DEPTH_FLOOR). Próg z odchylenia zwykłych reszt zbiegał za wolno: łata obrazu z głębią bliżej, ok. 18 % pola,
+ * zawyżała rozrzut i zostawała w dopasowaniu. Po ostatniej rundzie rozrzut to odchylenie reszt przyjętych próbek;
+ * ≤ 0 znaczy brak dopasowania (bez głębi albo mniej niż SHEET_FIT_MIN próbek) i test w `sheetSample` się nie włącza.
+ */
+const SHEET_DEPTH_POINT = /* wgsl */ `
+/** Próbka dopasowania głębi rzutu k w środku trójkąta i: (v, d, 1); z = 0 bez głębi albo poza rzutem. */
+fn depthPoint(k: u32, i: u32) -> vec3f {
+    let view = sheetViews[k];
+    if (view.depth == 0u) { return vec3f(0.0); }
+    let t = tris[i];
+    let a = verts[t.a].pos;
+    let b = verts[t.b].pos;
+    let c = verts[t.c].pos;
+    let p = (a + b + c) / 3.0;
+    if (sheetSample(k, p, false).a * sheetCover(k, normalize(cross(b - a, c - a)), p) < 0.5) { return vec3f(0.0); }
+    let source = sheetSource(k, p);
+    return vec3f(imageDepth(sheetUv(k, source)), dot(source, view.forward), 1.0);
+}
+
+fn depthResidual(k: u32, point: vec3f) -> f32 {
+    return abs(point.y - sheetFit.depthScale[k] * point.x - sheetFit.depthOffset[k]);
+}`;
+
+const SHEET_DEPTH_SHARED = /* wgsl */ `
+var<workgroup> depthPartials: array<array<f32, ${SHEET_VIEWS * SHEET_DEPTH_SUMS}>, ${SHEET_DEPTH_GROUP}>;`;
+
+const SHEET_DEPTH_RESET = /* wgsl */ `
+sheetFit.depthSpread = vec3f(-1.0);`;
+
+const SHEET_DEPTH_FIT = /* wgsl */ `
+var sums: array<f32, ${SHEET_VIEWS * SHEET_DEPTH_SUMS}>;
+let count = atomicLoad(&counts.triCount);
+for (var i = lix; i < count; i += ${SHEET_DEPTH_GROUP}u) {
+    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+        let point = depthPoint(k, i);
+        if (point.z == 0.0) { continue; }
+        let spread = sheetFit.depthSpread[k];
+        if (spread > 0.0 && depthResidual(k, point) > max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_INLIER} * spread)) { continue; }
+        let s = k * ${SHEET_DEPTH_SUMS}u;
+        sums[s] += 1.0;
+        sums[s + 1u] += point.x;
+        sums[s + 2u] += point.x * point.x;
+        sums[s + 3u] += point.y;
+        sums[s + 4u] += point.x * point.y;
+        sums[s + 5u] += point.y * point.y;
+    }
+}
+depthPartials[lix] = sums;
+workgroupBarrier();
+for (var stride = ${SHEET_DEPTH_GROUP / 2}u; stride > 0u; stride /= 2u) {
+    if (lix < stride) {
+        for (var j = 0u; j < ${SHEET_VIEWS * SHEET_DEPTH_SUMS}u; j++) { depthPartials[lix][j] += depthPartials[lix + stride][j]; }
+    }
+    workgroupBarrier();
+}
+if (lix != 0u) { return; }
+for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    let s = k * ${SHEET_DEPTH_SUMS}u;
+    let n = depthPartials[0][s];
+    var scale = 0.0;
+    var offset = 0.0;
+    var spread = -1.0;
+    if (n >= ${SHEET_FIT_MIN}.0) {
+        let mv = depthPartials[0][s + 1u] / n;
+        let vv = depthPartials[0][s + 2u] / n - mv * mv;
+        let md = depthPartials[0][s + 3u] / n;
+        let vd = depthPartials[0][s + 4u] / n - mv * md;
+        let dd = depthPartials[0][s + 5u] / n - md * md;
+        if (vv > 1e-6) {
+            scale = vd / vv;
+            offset = md - scale * mv;
+            spread = sqrt(max(dd - scale * vd, 1e-8));
+        }
+    }
+    sheetFit.depthScale[k] = scale;
+    sheetFit.depthOffset[k] = offset;
+    sheetFit.depthSpread[k] = spread;
+}`;
+
+const SHEET_DEPTH_HISTOGRAM = /* wgsl */ `
+if (gid.x >= atomicLoad(&counts.triCount)) { return; }
+for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    if (sheetFit.depthSpread[k] <= 0.0) { continue; }
+    let point = depthPoint(k, gid.x);
+    if (point.z == 0.0) { continue; }
+    let bin = min(u32(depthResidual(k, point) / ${SHEET_DEPTH_BIN}), ${SHEET_DEPTH_BINS - 1}u);
+    atomicAdd(&sheetFitSums[${SHEET_FIT_SUMS}u + k * ${SHEET_DEPTH_BINS}u + bin], 1u);
+}`;
+
+const SHEET_DEPTH_MEDIAN = /* wgsl */ `
+for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    let h = ${SHEET_FIT_SUMS}u + k * ${SHEET_DEPTH_BINS}u;
+    var total = 0u;
+    for (var i = 0u; i < ${SHEET_DEPTH_BINS}u; i++) { total += atomicLoad(&sheetFitSums[h + i]); }
+    if (total > 0u) {
+        var below = 0u;
+        var median = ${SHEET_DEPTH_BINS - 1}u;
+        for (var i = 0u; i < ${SHEET_DEPTH_BINS}u; i++) {
+            below += atomicLoad(&sheetFitSums[h + i]);
+            if (2u * below >= total) { median = i; break; }
+        }
+        sheetFit.depthSpread[k] = 1.4826 * (f32(median) + 0.5) * ${SHEET_DEPTH_BIN};
+    }
+    for (var i = 0u; i < ${SHEET_DEPTH_BINS}u; i++) { atomicStore(&sheetFitSums[h + i], 0u); }
+}`;
+
+/**
  * Kolor folii z rzutów: każdy rzut daje piksel z wagą cos² kąta między normalną a osią rzutu, razy
  * krycie. Tam, gdzie żaden rzut nie pokrywa folii (boki i tył przy samym froncie), kolor przechodzi
  * w teksturę celu w najbliższym punkcie, przekształconą do barw rzutów (`sheetFit`); model bez
@@ -240,12 +465,12 @@ if (camera.foilSource == ${FOIL.sheet}u) {
     var weight = 0.0;
     var cover = 0.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-        let sheet = sheetSample(k, world);
-        let c = dot(outward, -sheetViews[k].forward);
+        let sheet = sheetSample(k, world, true);
+        let c = sheetFacing(k, outward, world);
         let w = c * c * sheet.a;
         sum += w * sheet.rgb;
         weight += w;
-        cover = max(cover, sheetCover(k, outward) * sheet.a);
+        cover = max(cover, sheetCover(k, outward, world) * sheet.a);
     }
     let texel = targetTexel(world);
     let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
@@ -257,6 +482,18 @@ if (camera.foilSource == ${FOIL.model}u) {
     // Sama tekstura celu w najbliższym punkcie, bez arkusza i bez dopasowania barw.
     let texel = targetTexel(world);
     base = select(vec3f(0.72, 0.74, 0.78), texel.rgb, camera.appearance == ${COLOR.texture}u && texel.a > 0.0);
+    alpha = 1.0;
+}
+if (camera.foilSource == ${FOIL.depth}u) {
+    // Niezgodność głębi rzutu w heat: niebieski zgodne, czerwony od dwóch tolerancji (rzut wyłączony od 1.5); szary bez rzutu.
+    let outward = -normal;
+    var mismatch = -1.0;
+    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+        if (sheetSample(k, world, false).a * sheetCover(k, outward, world) < 0.5) { continue; }
+        let source = sheetSource(k, world);
+        mismatch = max(mismatch, sheetDepthMismatch(k, source, sheetUv(k, source)));
+    }
+    base = select(vec3f(0.55, 0.58, 0.62), heat(mismatch / 2.0), mismatch >= 0.0);
     alpha = 1.0;
 }`;
 
@@ -425,7 +662,7 @@ export type ObjectName = "target" | "foil";
 export const TARGET_DISPLAYS = ["appearance", "gray", "visibility", "gap", "hidden"] as const;
 export type TargetDisplay = (typeof TARGET_DISPLAYS)[number];
 /** Wyświetlanie folii: półprzezroczysta z siatką, kryjąca, w kolorach rzutów arkusza, tekstura celu w najbliższym punkcie (bez arkusza), kontrola (samoprzecięcia, igły), pokrycie (pole celu pod trójkątem / jego pole) albo ukryta. */
-export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "model", "check", "cover", "hidden"] as const;
+export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "depth", "model", "check", "cover", "hidden"] as const;
 export type FoilDisplay = (typeof FOIL_DISPLAYS)[number];
 
 /** Stan widoku, który renderer czyta w każdej klatce. */
@@ -460,6 +697,11 @@ export class Renderer {
       depthProgram: ReturnType<Sandblaster<typeof $.t>["render"]>;
       fitSample: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       fitFinalize: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthReset: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthFit: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthHistogram: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      depthMedian: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      imageDepth: ReturnType<Sandblaster<typeof $.t>["texture"]>;
       triDispatch: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       fit: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       views: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
@@ -549,6 +791,13 @@ export class Renderer {
       usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
     });
     const sheetSampler = engine.sampler({ label: "sheetSampler", magFilter: "linear", minFilter: "linear" });
+    // Głębia obrazu arkusza (`assets/depth.ts`): r32float, czytana najbliższym pikselem; 1×1 bez głębi.
+    const sheetImageDepth = engine.texture({
+      label: "sheetImageDepth",
+      size: [1, 1],
+      format: "r32float",
+      usage: GPUTextureUsage.COPY_DST,
+    });
     const viewDepth = engine.texture({
       label: "viewDepth",
       size: [SHEET_DEPTH_RES, SHEET_DEPTH_RES, SHEET_VIEWS],
@@ -581,19 +830,22 @@ export class Renderer {
       baseColor,
       baseSampler,
     } as const;
+    const sheetFit = engine.buffer(engine.type("SheetFit"), { label: "sheetFit", readback: true });
     const sheet = {
       sheetViews: { resource: sheetViews, buffer: { type: "read-only-storage" } },
       sheetTexture,
       sheetSampler,
       viewDepth: { resource: viewDepth, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
+      sheetImageDepth: { resource: sheetImageDepth, texture: { sampleType: "unfilterable-float" } },
+      sheetFit: { resource: sheetFit, buffer: { type: "uniform" } },
     } as const;
-    const sheetFitSums = engine.buffer(engine.type("au32"), { label: "sheetFitSums", count: SHEET_FIT_SUMS });
-    const sheetFit = engine.buffer(engine.type("SheetFit"), { label: "sheetFit", readback: true });
+    // Sumy dopasowania barw, za nimi histogramy reszt głębi na rzut.
+    const sheetFitSums = engine.buffer(engine.type("au32"), { label: "sheetFitSums", count: SHEET_FIT_SUMS + SHEET_VIEWS * SHEET_DEPTH_BINS });
     const counts = engine.buffer(engine.type("Counts"), { label: "counts", buffer: resources.counts.gpu });
     const triDispatch = engine.buffer(engine.type("DispatchArgs"), { label: "triDispatch", buffer: resources.triDispatch.gpu });
     const fitSample = engine.compute({
       label: "sheetFitSample",
-      includes: [TARGET_TEXEL, SHEET_SAMPLE],
+      includes: [TARGET_POINT, TARGET_TEXEL, SHEET_SAMPLE],
       resources: {
         counts,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
@@ -610,6 +862,49 @@ export class Renderer {
       label: "sheetFitFinalize",
       resources: { sheetFitSums, sheetFit },
       compute: { entryPoint: "sheetFitFinalize", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_FIT_FINALIZE },
+    });
+    const depthReset = engine.compute({
+      label: "sheetDepthReset",
+      resources: { sheetFit },
+      compute: { entryPoint: "sheetDepthReset", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_DEPTH_RESET },
+    });
+    // Jedna grupa: próg próbki czyta `sheetFit`, a wątek 0 zapisuje go po redukcji, więc storage do zapisu zamiast uniformu.
+    const depthFit = engine.compute({
+      label: "sheetDepthFit",
+      includes: [TARGET_POINT, SHEET_SAMPLE, SHEET_DEPTH_POINT, SHEET_DEPTH_SHARED],
+      resources: {
+        counts,
+        params: surface.params,
+        nearTri: surface.nearTri,
+        targetVerts: surface.targetVerts,
+        targetTris: surface.targetTris,
+        verts: { resource: verts, buffer: { type: "read-only-storage" } },
+        tris: { resource: tris, buffer: { type: "read-only-storage" } },
+        ...sheet,
+        sheetFit,
+      },
+      compute: { entryPoint: "sheetDepthFit", params: engine.type({ lix: "local_invocation_index" }), workgroupSize: SHEET_DEPTH_GROUP, code: SHEET_DEPTH_FIT },
+    });
+    const depthHistogram = engine.compute({
+      label: "sheetDepthHistogram",
+      includes: [TARGET_POINT, SHEET_SAMPLE, SHEET_DEPTH_POINT],
+      resources: {
+        counts,
+        params: surface.params,
+        nearTri: surface.nearTri,
+        targetVerts: surface.targetVerts,
+        targetTris: surface.targetTris,
+        verts: { resource: verts, buffer: { type: "read-only-storage" } },
+        tris: { resource: tris, buffer: { type: "read-only-storage" } },
+        ...sheet,
+        sheetFitSums,
+      },
+      compute: { entryPoint: "sheetDepthHistogram", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_DEPTH_HISTOGRAM },
+    });
+    const depthMedian = engine.compute({
+      label: "sheetDepthMedian",
+      resources: { sheetFitSums, sheetFit },
+      compute: { entryPoint: "sheetDepthMedian", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 1, code: SHEET_DEPTH_MEDIAN },
     });
 
     const varyings = engine.type({
@@ -692,14 +987,13 @@ export class Renderer {
     };
     const foil = engine.render({
       label: "foil",
-      includes: [TARGET_TEXEL, SHEET_SAMPLE, HIGHLIGHT],
+      includes: [PALETTE_WGSL, TARGET_POINT, TARGET_TEXEL, SHEET_SAMPLE, HIGHLIGHT],
       resources: {
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
         camera: { resource: camera, buffer: { type: "uniform" } },
         ...surface,
         ...sheet,
-        sheetFit: { resource: sheetFit, buffer: { type: "read-only-storage" } },
       },
       vertex: { params: engine.type({ vertexIndex: "vertex_index" }), returns: pickVaryings, code: FOIL_VERTEX },
       fragment: {
@@ -758,7 +1052,7 @@ export class Renderer {
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: viewDepth }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, depthReset, depthFit, depthHistogram, depthMedian, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: viewDepth }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor });
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -777,7 +1071,14 @@ export class Renderer {
   }
 
   /** Arkusz rzutów z dopasowaniem do bieżącego celu (`registerSheet`); null usuwa arkusz. */
-  setSheet(sheet: { image: ImageBitmap | { width: number; height: number; data: Uint8Array }; views: SheetViewRecord[] } | null): void {
+  setSheet(
+    sheet: {
+      image: ImageBitmap | { width: number; height: number; data: Uint8Array };
+      views: SheetViewRecord[];
+      /** Głębia względna obrazu w [0, 1] (większa bliżej), w siatce obrazu; widoki z `depth` = 1 ją porównują. */
+      depth?: { width: number; height: number; data: Float32Array };
+    } | null,
+  ): void {
     if (!sheet) {
       this.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
       this.sheetLoaded = false;
@@ -794,7 +1095,14 @@ export class Renderer {
     } else {
       this.device.queue.copyExternalImageToTexture({ source: image }, { texture: texture.gpu }, [image.width, image.height]);
     }
-    this.writeSheetViews(sheet.views);
+    const depth = sheet.depth ?? { width: 1, height: 1, data: new Float32Array(1) };
+    const imageDepth = this.sheet.imageDepth;
+    if (imageDepth.gpu.width !== depth.width || imageDepth.gpu.height !== depth.height) {
+      imageDepth.resize([depth.width, depth.height]);
+      this.engine.rebindResources();
+    }
+    this.device.queue.writeTexture({ texture: imageDepth.gpu }, depth.data, { bytesPerRow: 4 * depth.width }, [depth.width, depth.height]);
+    this.writeSheetViews(sheet.depth ? sheet.views : sheet.views.map((view) => ({ ...view, depth: 0 })));
     this.sheetLoaded = true;
     this.sheetDirty = true;
   }
@@ -859,8 +1167,8 @@ export class Renderer {
     }
     const view = this.view;
     const colorSource = { appearance: this.colorSource, gray: COLOR.gray, visibility: COLOR.visibility, gap: COLOR.gap, hidden: COLOR.gray }[view.target];
-    // Bez wgranego arkusza tryb sheet rysuje folię jak glass.
-    const foilSource = view.foil === "model" ? FOIL.model : view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : FOIL.glass;
+    // Bez wgranego arkusza tryby sheet i depth rysują folię jak glass.
+    const foilSource = view.foil === "model" ? FOIL.model : view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : view.foil === "depth" && this.sheetLoaded ? FOIL.depth : FOIL.glass;
     this.camera.write({
       viewProj: camera.viewProj(texture.width / texture.height),
       eye: camera.eye(),
@@ -897,6 +1205,15 @@ export class Renderer {
           );
         }
         encoder.compute({ label: "sheetFit" }, (pass) => {
+          // Głębia obrazu do folii: dopasowanie na wszystkich próbkach, potem rundy z odpornym rozrzutem (mediana reszt) bez
+          // odstających; barwy już z testem głębi.
+          pass.run(this.sheet.depthReset, { workgroups: [1, 1, 1] });
+          pass.run(this.sheet.depthFit, { workgroups: [1, 1, 1] });
+          for (let round = 0; round < SHEET_DEPTH_ROUNDS; round++) {
+            pass.run(this.sheet.depthHistogram, { indirectBuffer: this.sheet.triDispatch });
+            pass.run(this.sheet.depthMedian, { workgroups: [1, 1, 1] });
+            pass.run(this.sheet.depthFit, { workgroups: [1, 1, 1] });
+          }
           pass.run(this.sheet.fitSample, { indirectBuffer: this.sheet.triDispatch });
           pass.run(this.sheet.fitFinalize, { workgroups: [1, 1, 1] });
         });

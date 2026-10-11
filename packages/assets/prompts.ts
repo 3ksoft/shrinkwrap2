@@ -77,12 +77,17 @@ export const CHROMA_BACKGROUND = "Solid flat chroma-key green background (#00FF0
 
 export const RENDER_34_CHROMA: AssetPrompt["rendering"] = { ...RENDER_34, background: CHROMA_BACKGROUND };
 
-/** Ujęcie z przodu do rzutowania na folię: kamera na osi postaci, długi obiektyw, bo GUI rzutuje ortograficznie. */
-export const RENDER_FRONT_CHROMA: AssetPrompt["rendering"] = {
+/**
+ * Ujęcie z przodu do rzutowania na folię: kamera na osi postaci, długi obiektyw, bo GUI rzutuje ortograficznie.
+ * Światło bez cieni i odblasków, żeby kolor rzutu i tekstury Trellisa był kolorem materiału. Tło szare bez
+ * podawania koloru, wycinane BiRefNetem: zielony klucz przebarwiał ubrania (płaszcz agent_f oliwkowy zamiast
+ * khaki), „Transparent” przy 768×1024 daje alfę w łatach, a pod nią białe tło, które zostawia jasną obwódkę.
+ */
+export const RENDER_FRONT: AssetPrompt["rendering"] = {
   view: "Front view: the whole figure faces the camera straight on, body, head and feet pointing directly at the camera. Camera at waist height with a long lens, almost no perspective.",
   pose: "Full-body 3D character render in reference A-pose: legs straight, feet slightly apart, both arms spread straight out to the sides at 45 degrees, hands well away from the body. Looking straight forward.",
-  lighting: RENDER_34.lighting,
-  background: CHROMA_BACKGROUND,
+  lighting: "Flat unshaded illumination, completely delit, zero directional light, zero specular highlights, no cast shadows, no ambient occlusion, completely even tone across all angles.",
+  background: "Solid neutral gray",
 };
 
 export const RENDER_SHEET_CHROMA: AssetPrompt["rendering"] = {

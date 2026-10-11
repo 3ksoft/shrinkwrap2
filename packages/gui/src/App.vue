@@ -93,8 +93,8 @@ watch(meshKind, (kind) => {
 });
 const ui = createUi();
 const sheetAvailable = ref(false);
-/** Tryby wyświetlania aktywnego obiektu; sheet tylko z wgranym arkuszem. */
-const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => d !== "sheet" || sheetAvailable.value));
+/** Tryby wyświetlania aktywnego obiektu; sheet i depth tylko z wgranym arkuszem. */
+const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
 const foil = ref<FoilStats | null>(null);
 const analysis = ref<TargetAnalysis | null>(null);
 const threshold = ref(0);
@@ -134,8 +134,13 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   // Serwer deweloperski na brakujący plik odpowiada 200 z index.html, więc liczy się typ treści.
   if (!response?.ok || !response.headers.get("content-type")?.includes("json")) return;
   const spec = (await response.json()) as SheetSpec;
-  const blob = await (await fetch(new URL(spec.image, new URL(specUrl, location.href)))).blob();
-  renderer.setSheet({ image: await createImageBitmap(blob), views: registerSheet(mesh.positions, spec) });
+  const base = new URL(specUrl, location.href);
+  const blob = await (await fetch(new URL(spec.image, base))).blob();
+  // Głębia obrazu: uint16 LE (0 najdalej) → [0, 1]; bez niej rzut nie porównuje głębi.
+  const depth = spec.depth
+    ? { ...spec.depth, data: Float32Array.from(new Uint16Array(await (await fetch(new URL(spec.depth.file, base))).arrayBuffer()), (v) => v / 65535) }
+    : undefined;
+  renderer.setSheet({ image: await createImageBitmap(blob), views: registerSheet(mesh.positions, spec), ...(depth ? { depth } : {}) });
   sheetAvailable.value = true;
 }
 

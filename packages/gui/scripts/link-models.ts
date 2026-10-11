@@ -20,8 +20,6 @@ const SOURCES = [
   // Tylko GLB: Trellis zapisuje obok PLY tej samej siatki sprzed decymacji, co podwajało menu.
   // `asset.ts` zapisuje każdą postać w podkatalogu out/<id>/, więc modele są też piętro niżej.
   { name: "generated", dir: resolve(import.meta.dir, "../../assets/out"), formats: /\.glb$/, nested: true },
-  { name: "stforek", dir: join(homedir(), "Projects/unstforek2/assets/generated/stforek/models") },
-  { name: "items", dir: join(homedir(), "Projects/unstforek2/assets/generated/items/models") },
   { name: "planes", dir: join(homedir(), "Projects/cloud-compute/assets/models") },
   { name: "bench", dir: join(homedir(), "Projects/sandblaster-3d/assets/models") },
   { name: "slan", dir: join(homedir(), "Projects/slan/assets/generated/flat/characters/models") },

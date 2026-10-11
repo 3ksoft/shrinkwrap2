@@ -72,6 +72,7 @@ Układ jak w `~/Projects/krystal/packages/webgpu`.
 | `packages/engine/test/adaptive.ts` | adaptacyjne Surface Nets: topologia i liczba wierzchołków przy narzuconej widoczności |
 | `packages/engine/test/wrap.ts` | owijanie: kontakt na offsecie, załamania na fali drobniejszej niż kratka, porównanie z dociąganiem |
 | `packages/gui` | nowe GUI (Vue), zakres w [docs/gui.md](docs/gui.md) |
+| `packages/assets` | łańcuch assetu: ujęcie, upscale, wycinek, Trellis, opis rzutu, głębia, wyrównanie obrazu ([packages/assets/README.md](packages/assets/README.md)) |
 
 Nowy shader wymaga trzech zmian: plik `.wgsl`, nazwa w `SHADER_NAMES` i wpis w `programs` w `definition.ts`. Bufor z rozmiarem innym niż jeden rekord (harmonogramy dynamic offset) dostaje go też w `artifact.ts`, bo runtime nie czyta go z definicji.
 
@@ -366,6 +367,18 @@ Test: folia to icosfera R + skin (+δ) poziomów 1–4 wgrana z CPU, cel to sfer
 
 Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h przebicia na zaokrąglonych krawędziach, dwie sklejone sfery do 0.41 h odstępu nad rowkiem zapchanym przez naprawę.
 
+## Rzut obrazu na folię
+
+Tryb `sheet` w GUI maluje folię obrazem, z którego powstał model (ujęcie z przodu, `packages/assets`), a gdzie obraz nie sięga, teksturą Trellisa dopasowaną do jego barw (`sheetFit`). Rzut ma trzy źródła błędów: obraz jest zarejestrowany do celu, a folia leży nad celem; model Trellisa ma inne proporcje niż obraz; obraz ma inną głębokość niż model (pasmo włosów, którego model nie ma).
+
+**Folia nad celem.** Piksel bierze punkt folii wzdłuż osi rzutu, a tam, gdzie piksel folii wypada poza wycinek (folia wystaje poza sylwetkę celu, na palcach sklejonych błotkiem grubiej), najbliższy punkt celu (`sheetSource`). Rzut wszędzie z najbliższego punktu celu rozmywał rysy: w oczodołach i przy nosie najbliższy punkt leży na grzbiecie obok. Maska wycinka jest zwężona o 0.005 (było 0.02, ok. 36 px obrazu 4k, potrzebne przy zielonym kluczu). Pokrycie rzutu bierze większe zwrócenie do kamery z normalnej folii i normalnej najbliższego trójkąta celu (bez znaku): na załamaniach folii (rondo beretu, brwi, palce) rzut gasł do tekstury Trellisa.
+
+**Proporcje: wyrównanie obrazu siatką** (`assets/align.ts`, krok 8 łańcucha). Maska obrazu dostaje siatkę trójkątów (`assets/mesh2d.ts`, z salina: obrysy z bitmapy, Douglas–Peucker 0.75 px, siatka co 6 px, Delaunay), sylwetka celu jest rasteryzowana tą samą rejestracją co GUI (`registerSheet`, `sheetPixel`). PBD Gauss–Seidel, 800 iteracji: wierzchołki brzegu ciągnięte do celu z dopasowania w obie strony (wierzchołek do najbliższego punktu brzegu celu i punkt brzegu celu do najbliższego wierzchołka; sama pierwsza strona nie wydłużała palców), krawędzie trzymają długość, trójkąty pole. Odkształcona siatka z UV z pozycji przed odkształceniem wypieka obraz i głębię od nowa (`<model>_aligned.png`, `sheet.json` wskazuje na nie, oryginały w `alignedFrom`), GUI się nie zmienia. Pole celu poza obrazem: agent_f 7.7 → 1.2 %, technik 5.8 → 0.7 %, patrolman 7.4 → 1.1 %, civilian_f 5.0 → 1.0 %; obrazu poza celem 0.2–0.7 %; 2–5 trójkątów odwróconych na ok. 10 tys.; ok. 15 s z wypiekaniem obrazu 4020². Test (`assets/test/align.ts`): tożsamość rusza wierzchołki najwyżej o 0.77 px (tolerancja uproszczenia obrysu), dysk powiększony o 6 % rozciąga się ×1.056–1.058 w każdym pasie promienia, elipsa ×1.15 / ×0.95 i przesunięcie o 20 px zostawiają do 0.4 % pola poza siatką, bez odwróconych.
+
+**Perspektywa** (opcja, `assets/perspective.ts`). Depth Pro (`assets/depth-pro.py`, ~/Projects/laboratorium/ml-depth-pro, GPU, 20–30 s) szacuje kąt widzenia ujęcia: agent_f 19.3°, technik 24.6°. Odległość kamery i środek rzutu dopasowane do IoU sylwetek (start z osią na wysokości środka modelu) trafiają do `views[0].perspective`, a `sheetUv` skaluje wtedy jak distance / (distance − z). Technik: IoU 93.3 → 96.3 %, pole celu poza obrazem 5.7 → 2.8 %, po wyrównaniu 0.7 → 0.4 %; kąt z najlepszym IoU (25–30°) zgadza się z Depth Pro, na agent_f kąt nic nie zmienia. Twarz jest jednak gorsza niż ortograficznie (kontur nosa przesunięty: obraz z generatora ma w twarzy mniej perspektywy niż w skali postaci), więc domyślnie rzut jest ortograficzny.
+
+**Głębia.** `assets/depth.ts` (Depth Anything V2 Small, ONNX przez transformers.js, CPU, 10 s, Apache-2.0) zapisuje głębię względną obrazu (`<obraz>_depth.bin`, uint16, wpis `depth` w `sheet.json`). Renderer dopasowuje na rzut d ≈ a · v + b (głębia punktu wzdłuż osi rzutu do głębi obrazu): suma w f32 w jednej grupie, pierwsze dopasowanie na wszystkich próbkach, potem 3 rundy z odpornym rozrzutem 1.4826 · mediana |reszt| (histogram) i próbkami w 2.5 takiego rozrzutu. Rzut nie kryje, gdzie reszta przekracza 3 rozrzuty (najmniej 0.01); tryb folii `depth` pokazuje niezgodność w heat. Sumy atomowe w stałym przecinku przekrzywiały prostą o 2–3 % (zaokrąglenia gładkiej głębi się nie znoszą), próg z odchylenia zwykłych reszt zbiegał za wolno. Test (`gui/test/sheetDepth.ts`): sfera z łatą na 18 % pola z głębią bliżej o 0.1 i innym kolorem: a do 0.4 %, b do 0.004, łata wypada z rzutu i z dopasowania barw (bez głębi przesuwa je o 3.8). Na postaciach jedna prosta nie wystarcza: rozrzut 0.025–0.038 z gładkimi pasami przez całą postać, Depth Pro podobnie (0.033–0.043), więc test zgodności niczego jeszcze nie odrzuca.
+
 ## Stan na 2026-10-11
 
 - Build artefaktu i typecheck przechodzą.
@@ -380,6 +393,7 @@ Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h p
 - GUI buduje folię po wczytaniu modelu i pokazuje ją półprzezroczyście z polem i objętością (`docs/gui.md`).
 - CSR sąsiedztwa (`adjacency`, `vertEdges`) buduje się po każdej siatce folii (sekcja Dociąganie folii do celu); korzysta z niego pętla Jacobiego owijania.
 - `test/wrap.ts` przechodzi (sekcja Owijanie), pozostałe testy silnika też.
+- `gui/test/sheetFit.ts`, `gui/test/sheetDepth.ts`, `gui/test/render.ts` i `assets/test/align.ts` przechodzą (sekcja Rzut obrazu na folię).
 
 ## Następne kroki
 
@@ -390,6 +404,7 @@ Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h p
 5. Symetria: kanoniczny układ assetu (góra, lewo–prawo, przód–tył) i symetryczne wyniki (uśrednianie z lustrem, remes połowy).
 6. Sprawdzić hipotezę o +0.83 % w `measureMud` na sześcianie obróconym względem kratki.
 7. Owijanie: koszt (kubełki celu 1 komórka zamiast 2, mniej podstepów albo Chebyshev z ω > 1 po pomiarze zbieżności), dokładny `nearestOnTarget` w dociąganiu, `pushChords` i kontroli odstępu QEM (te same błędy przy trójkątach celu mniejszych od komórki), wierzchołki bez masy przy ścianach z naprawy (stopnie 0.35 h), potem model wzrostu.
+8. Rzut obrazu: dopasowanie głębi lokalne (prosta na kafel albo z płaszczyzną x, y), zanim test zgodności zacznie coś odrzucać; potem wyrównanie wnętrza sylwetki po krawędziach głębi (rondo beretu, kołnierz), nie tylko obrysu.
 
 ## Pomysł na później: wzrost zamiast remeshu
 

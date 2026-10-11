@@ -217,11 +217,16 @@ export const $ = scope({
     enabled: "u32",
     pixel: "vec2f",
     plane: "vec2f",
+    depth: "u32",
+    distance: "f32",
   },
 
   SheetFit: {
     scale: "vec3f",
     offset: "vec3f",
+    depthScale: "vec3f",
+    depthOffset: "vec3f",
+    depthSpread: "vec3f",
   },
 
   RenderCamera: {

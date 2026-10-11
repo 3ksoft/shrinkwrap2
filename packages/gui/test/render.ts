@@ -136,7 +136,7 @@ function checker(n: number, a: number[], b: number[]) {
 }
 
 {
-  const mesh = load("stforek/7_stforek_0.glb");
+  const mesh = load("slan/7_agent_f.glb");
   check(mesh.uvs?.length === (2 * mesh.positions.length) / 3, `GLB: UV na każdy wierzchołek (${(mesh.uvs?.length ?? 0) / 2})`);
   check(mesh.texture?.mimeType === "image/webp" && mesh.texture.bytes.length > 1000, `GLB: obraz base color ${mesh.texture?.mimeType}, ${mesh.texture?.bytes.length} B`);
   const gray = await frame(1);
@@ -194,12 +194,12 @@ function checker(n: number, a: number[], b: number[]) {
   check(stats.area > 0 && stats.volume > 0, "folia: dodatnie pole i objętość (normalne na zewnątrz)");
   {
     // Model z palcami blisko siebie: bez naprawy konfiguracji krytycznych miał krawędzie nierozmaitościowe.
-    load("stforek/7_stforek_0.glb");
+    load("slan/7_agent_f.glb");
     await sw.analyzeTarget();
     const fingers = await sw.buildFoil(128);
     check(
       fingers.nonManifoldEdges === 0 && fingers.openQuads === 0 && fingers.overflow === 0,
-      `stforek res 128: ${fingers.nonManifoldEdges} krawędzi nierozmaitościowych, χ ${fingers.vertCount - fingers.edgeCount + fingers.triCount}, napraw błotka ${fingers.repairs}`,
+      `agent_f res 128: ${fingers.nonManifoldEdges} krawędzi nierozmaitościowych, χ ${fingers.vertCount - fingers.edgeCount + fingers.triCount}, napraw błotka ${fingers.repairs}`,
     );
     load("proc/hat.glb");
   }
