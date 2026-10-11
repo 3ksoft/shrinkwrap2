@@ -80,6 +80,9 @@ const SHEET_DEPTH_INLIER_FLOOR = 0.002;
 const SHEET_DEPTH_TOLERANCE = 3;
 const SHEET_DEPTH_FLOOR = 0.01;
 const SHEET_DEPTH_DILATE = 2;
+/** Test głębi gaśnie przy ślizgowym zwróceniu (cos, `sheetDepthMismatch`): głębia obrazu przy sylwetce jest rozmyta. */
+const SHEET_DEPTH_GRAZE_LO = 0.2;
+const SHEET_DEPTH_GRAZE_HI = 0.4;
 
 /**
  * Cel w siatce obrazu rzutu `instanceIndex`: te same współrzędne co `sheetUv`, w przestrzeni przycięcia z w = (distance + z)
@@ -247,9 +250,9 @@ fn depthResidual(k: u32, uv: vec2f) -> f32 {
  * mediana kafli), najmniej SHEET_DEPTH_FLOOR. Największa z punktu i czterech sąsiadów o SHEET_DEPTH_DILATE pikseli głębi obrazu: na brzegu
  * niezgodnego pasa głębia i kolor obrazu mieszają się dwuliniowo, więc tuż za brzegiem niezgodność była już pod progiem,
  * a kolor jeszcze z pasa (test sheetDepth: przy jednym pikselu magenta pasa przesuwała dopasowanie barw przy res 64 o 3 %).
- * Różnica głębokości liczy się wzdłuż normalnej: razy zwrócenie \`facing\` (cos). Na ślizgowej powierzchni (bok twarzy,
- * żuchwa) głębokość zmienia się o wiele na piksel, więc małe przesunięcie powierzchni dawało dużą różnicę głębokości i
- * rzut gasł pasami wzdłuż wierszy obrazu. 0 bez głębi obrazu, bez dopasowania (rozrzut ≤ 0) i poza celem.
+ * Test gaśnie przy ślizgowym zwróceniu \`facing\` (cos od SHEET_DEPTH_GRAZE_HI do _LO): głębokość zmienia się tam o wiele
+ * na piksel, a głębia obrazu (Depth Anything) jest przy sylwetce rozmyta, więc niezgodność skakała co wiersz obrazu i
+ * rzut gasł zębami na bokach płaszcza, twarzy i żuchwy. 0 bez głębi obrazu, bez dopasowania (rozrzut ≤ 0) i poza celem.
  */
 fn sheetDepthMismatch(k: u32, uv: vec2f, facing: f32) -> f32 {
     let spread = sheetFit.depthSpread[k];
@@ -258,7 +261,7 @@ fn sheetDepthMismatch(k: u32, uv: vec2f, facing: f32) -> f32 {
     var worst = depthResidual(k, uv);
     worst = max(worst, max(depthResidual(k, uv + vec2f(step.x, 0.0)), depthResidual(k, uv - vec2f(step.x, 0.0))));
     worst = max(worst, max(depthResidual(k, uv + vec2f(0.0, step.y)), depthResidual(k, uv - vec2f(0.0, step.y))));
-    return facing * worst / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
+    return smoothstep(${SHEET_DEPTH_GRAZE_LO}, ${SHEET_DEPTH_GRAZE_HI}, facing) * worst / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
 }
 
 /** Głębokość widocznej powierzchni celu (z = forward · punkt) w pikselu mapy rzutu k; 1e9 poza celem. */
@@ -356,14 +359,21 @@ fn sheetSample(k: u32, world: vec3f, depthTest: bool) -> vec4f {
 /**
  * Zwrócenie do kamery rzutu k w punkcie folii: z mapy widocznej powierzchni (\`seenFacing\`) w pikselu punktu, którego
  * piksel bierze folia (\`sheetSource\`). Normalna folii jest pochylona na jej załamaniach (rondo beretu, brwi, palce),
- * choć cel pod nią patrzy w kamerę, i stała na płaskich trójkątach po upraszczaniu (granica rzutu schodkami).
+ * choć cel pod nią patrzy w kamerę, i stała na płaskich trójkątach po upraszczaniu (granica rzutu schodkami), więc liczy
+ * się tylko tam, gdzie piksel folii wypada poza wycinek i folia bierze piksel najbliższego punktu celu: wtedy zwrócenie
+ * to mniejsze z obu (\`normal\`, normalna folii, znak bez znaczenia). Na bokach rąk i płaszcza najbliższy punkt celu leży
+ * na sylwetce obrazu, a zwrócenie z mapy przy sylwetce wychodzi średnie (brak próbek po stronie tła, strome odrzucone
+ * jako skoki), więc rzut rozciągał 1–2 piksele brzegu obrazu na cały ślizgowy pas folii; na palcach folia patrzy w
+ * kamerę i rzut zostaje.
  */
-fn sheetFacing(k: u32, world: vec3f) -> f32 {
-    return seenFacing(k, sheetSource(k, world));
+fn sheetFacing(k: u32, world: vec3f, normal: vec3f) -> f32 {
+    let facing = seenFacing(k, sheetSource(k, world));
+    if (sheetTexel(k, world).a >= 0.5) { return facing; }
+    return min(facing, abs(dot(normal, sheetViews[k].forward)));
 }
 
-fn sheetCover(k: u32, world: vec3f) -> f32 {
-    return smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, sheetFacing(k, world));
+fn sheetCover(k: u32, world: vec3f, normal: vec3f) -> f32 {
+    return smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, sheetFacing(k, world, normal));
 }`;
 
 /**
@@ -385,9 +395,10 @@ let a = verts[t.a].pos;
 let b = verts[t.b].pos;
 let c = verts[t.c].pos;
 let p = (a + b + c) / 3.0;
+let normal = normalize(cross(b - a, c - a));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
     let sheet = sheetSample(k, p, true);
-    if (sheet.a * sheetCover(k, p) < 0.5) { continue; }
+    if (sheet.a * sheetCover(k, p, normal) < 0.5) { continue; }
     let texel = targetTexel(p);
     if (texel.a == 0.0) { continue; }
     atomicAdd(&sheetFitSums[0], 1u);
@@ -606,12 +617,13 @@ const SEAM_SAMPLE = /* wgsl */ `
 if (gid.x >= atomicLoad(&counts.triCount)) { return; }
 let t = tris[gid.x];
 let p = (verts[t.a].pos + verts[t.b].pos + verts[t.c].pos) / 3.0;
+let normal = normalize(cross(verts[t.b].pos - verts[t.a].pos, verts[t.c].pos - verts[t.a].pos));
 let texel = targetTexel(p);
 if (texel.a == 0.0) { return; }
 let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
     let sheet = sheetSample(k, p, true);
-    if (sheet.a * sheetCover(k, p) < 0.5) { continue; }
+    if (sheet.a * sheetCover(k, p, normal) < 0.5) { continue; }
     let c = clamp(vec3i(floor(seamCell(p))), vec3i(0), vec3i(${SEAM_RES - 1}));
     let i = 4u * seamIndex(c);
     let d = clamp(sheet.rgb - fitted, vec3f(-1.0), vec3f(1.0)) + 1.0;
@@ -699,7 +711,7 @@ if (camera.foilSource == ${FOIL.sheet}u) {
     var cover = 0.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
         let sheet = sheetSample(k, world, true);
-        let c = sheetFacing(k, world);
+        let c = sheetFacing(k, world, normal);
         let w = c * c * sheet.a;
         sum += w * sheet.rgb;
         weight += w;
@@ -722,7 +734,7 @@ if (camera.foilSource == ${FOIL.depth}u) {
     // Niezgodność głębi rzutu w heat: niebieski zgodne, czerwony od dwóch tolerancji (rzut wyłączony od 1.5); szary bez rzutu.
     var mismatch = -1.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-        if (sheetSample(k, world, false).a * sheetCover(k, world) < 0.5) { continue; }
+        if (sheetSample(k, world, false).a * sheetCover(k, world, normal) < 0.5) { continue; }
         let source = sheetSource(k, world);
         mismatch = max(mismatch, sheetDepthMismatch(k, sheetUv(k, source), seenFacing(k, source)));
     }
