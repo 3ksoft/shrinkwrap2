@@ -23,6 +23,7 @@ export function defineShrinkwrapFromArtifact() {
       [BUFFER_LABELS.foilCover]: { readback: true },
       [BUFFER_LABELS.checkStats]: { readback: true },
       [BUFFER_LABELS.symResult]: { readback: true },
+      [BUFFER_LABELS.contactStats]: { readback: true },
       [BUFFER_LABELS.symPass]: { size: SYM_LEVELS.length * UNIFORM_STRIDE },
       [BUFFER_LABELS.jump]: { size: JUMP_STEPS.length * UNIFORM_STRIDE },
       [BUFFER_LABELS.adaptPass]: { size: ADAPT_LEVELS * UNIFORM_STRIDE },

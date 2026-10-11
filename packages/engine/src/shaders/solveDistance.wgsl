@@ -8,7 +8,7 @@
   let d = pa.pos - pb.pos;
   let dist = length(d);
   if (wSum > 0.0 && dist > 1e-9) {
-    let alpha = params.stretchCompliance / (params.dt * params.dt);
+    let alpha = select(0.0, params.stretchCompliance / (params.dt * params.dt), params.stretchCompliance > 0.0);
     let dLambda = (-(dist - e.rest) - alpha * e.lambda) / (wSum + alpha);
     e.lambda += dLambda;
     e.corr = d * (dLambda / dist);

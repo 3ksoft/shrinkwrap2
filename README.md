@@ -70,6 +70,7 @@ Układ jak w `~/Projects/krystal/packages/webgpu`.
 | `packages/engine/test/gap.ts` | odległość od celu do folii, mierzona od strony celu |
 | `packages/engine/test/carve.ts` | błotko rzeźbione z rzutów zamiast floodu |
 | `packages/engine/test/adaptive.ts` | adaptacyjne Surface Nets: topologia i liczba wierzchołków przy narzuconej widoczności |
+| `packages/engine/test/wrap.ts` | owijanie: kontakt na offsecie, załamania na fali drobniejszej niż kratka, porównanie z dociąganiem |
 | `packages/gui` | nowe GUI (Vue), zakres w [docs/gui.md](docs/gui.md) |
 
 Nowy shader wymaga trzech zmian: plik `.wgsl`, nazwa w `SHADER_NAMES` i wpis w `programs` w `definition.ts`. Bufor z rozmiarem innym niż jeden rekord (harmonogramy dynamic offset) dostaje go też w `artifact.ts`, bo runtime nie czyta go z definicji.
@@ -92,7 +93,7 @@ Substep:
    - `chebyshev`: jeden wątek na wierzchołek; zbiera `corr` incydentnych krawędzi przez CSR (`adjacency`, `vertEdges`), uśrednia przez walencję, potem `q = ω·(γ·(q̂−q) + q − q_prev) + q_prev`
 4. `measureResidual`: max i suma |Δl|/rest (`atomicMax` na bitach f32)
 
-ω i γ siedzą w uniformie `iteration` z dynamic offset (stride 256), jeden rekord na iterację. Harmonogram liczy `chebyshevOmegas({ iterations, rho, delay })`: przez `delay` iteracji ω = 1, potem rekurencja Wanga.
+ω i γ siedzą w uniformie `iteration` z dynamic offset (stride 256), jeden rekord na iterację. Podatność 0 daje α = 0 (bez dzielenia przez dt = 0). Tej pętli używa owijanie (sekcja niżej), na razie z ω = 1. Harmonogram liczy `chebyshevOmegas({ iterations, rho, delay })`: przez `delay` iteracji ω = 1, potem rekurencja Wanga.
 
 Ryzyka do zmierzenia:
 - ρ zależy od rozdzielczości i topologii; po zmianie topologii harmonogram trzeba zresetować,
@@ -280,6 +281,40 @@ Fałdy przy dociąganiu (kocioł, res 64; załamania między sąsiednimi trójk�
 
 Dlatego krok dociągania jest uśredniany z sąsiadami: `pullFoil` liczy tylko kierunek i krok (`pullDir` = (kierunek, offset − odległość)), `smoothPull` przesuwa wierzchołek o pół własnego kroku i pół średniej kroków sąsiadów (sąsiad bez kierunku daje 0, więc obok ściany folia schodzi łagodnie), `commitRelax` zatwierdza, `finishPull` wpisuje w `w` zapas dla więzu cięciw. Na gładkim celu kroki sąsiadów są prawie równe (sfera w `test/pull.ts` bez zmian), a nierówności drobniejsze niż krok siatki się znoszą. Załamania > 60° / > 90° przy 0.25 h: kocioł (64) 630 / 78 → 489 / 54, policjant (256) 970 / 32 → 598 / 17, ławka (256) 3024 / 124 → 2007 / 71, odległość od celu bez zmian, 0 przebić i 0 odwróconych. Sama średnia sąsiadów (bez własnego kroku) wzmacniała szachownicę i zostawiała przebicia; więcej rund wygładzania (2, 6) zmniejszało załamania > 60° jeszcze trochę, ale > 90° nie, i przy 0.1 h wracały przebicia (część wierzchołków schodziła poniżej offsetu).
 
+## Owijanie (XPBD z kontaktem)
+
+Dociąganie do najbliższego punktu fałduje folię na nierównościach celu drobniejszych niż krok siatki (sekcja wyżej), a każda kolejna reguła poprawiała jeden model i psuła inny. Owijanie robi to samo zadanie fizyką: folia, która się kurczy, jest ssana do celu i trzymana kontaktem na offsecie `Params.pullOffset` · h. Idzie po kolapsie, przed upraszczaniem (`wrapPasses` w `test/common.ts`, `wrapping` w GUI), zamiast `pullFoil` i całej jego ścieżki.
+
+1. `wrapStart`: wierzchołek, który dociąganie by przesunęło (te same warunki: `onWall`, `PULL_WALL`, `outwardFrom`), dostaje masę 1 i swoją odległość od celu jako górną granicę kontaktu (`WrapVertex.bound`), reszta masę 0 i stoi. `linkEdges` raz, topologia się nie zmienia.
+2. `WRAP_SUBSTEPS` = 40 podstepów:
+   - `wrapRest`: długość spoczynkowa krawędzi to 0.9 obecnej. Przy stałych długościach folia startująca na skinie wpadała w ściskanie tam, gdzie musi stracić pole (łuk wokół krawędzi sześcianu kurczy się z promienia skinu do offsetu): sześcian przy 128 miał 4 718 odwróconych. Kurczenie względem obecnej długości to folia termokurczliwa: zawsze naciągnięta, nigdy ściśnięta.
+   - `foilNormals`, `suckFoil`: krok 0.05 h w stronę najbliższego punktu celu (dalej niż zasięg kubełków wzdłuż normalnej folii), z kontaktem. Naciąg nie ściąga płaskiej ściany, bo płaska membrana nie ma siły normalnej. Ssanie wzdłuż normalnej folii przesuwało wierzchołki na brzegu cienkiej blachy w bok, a kontakt odpychał je promieniowo od krawędzi. Przez kolejne podstepy arkusz objeżdżał brzeg na drugą stronę (`7_st_planes45` przy 64: 241 przebić, z ssaniem do celu 5).
+   - `WRAP_ITERATIONS` = 8 iteracji: `solveDistance` (XPBD, podatność 0), `chebyshev` (Jacobi przez CSR, na razie ω = 1, γ = 1), `contactFoil`.
+   - `chordFoil`, `pushFoil`: kontakt cięciw. Środki boków i środek trójkąta też mają leżeć na offsecie. Najgorsza próbka pcha wierzchołki o wektor braku z wagą barycentryczną, a wierzchołek bierze średnią z trójkątów (`WrapPush`, `ai32` w stałym przecinku); pchnięcie może podnieść górną granicę. Bez tego cięciwy między arkuszami po obu stronach cienkiej blachy szły przez jej brzeg (`7_st_planes45`: 75 trójkątów odwróconych, sprawdzone na CPU, środki 0.01 h od celu). Próbka po stronie celu względem normalnej trójkąta nie pcha: wypychanie wzdłuż normalnej trójkąta przepychało jeden arkusz przez drugi (139 przebić).
+3. `restEdges`.
+
+Kontakt (`wrapContact`): krok najwyżej do połowy offsetu od odległości z ostatniego kontaktu (odległość jest 1-Lipschitz, więc taki krok nie przechodzi przez cel), potem odległość od celu przycięta do [offset, `bound`].
+
+**Najbliższy punkt celu musi być dokładny.** `nearestTargetPoint` (trójkąty najbliższe środkom ośmiu komórek, `nearTri`) myli się, gdy trójkąty celu są mniejsze od komórki. Prawdziwie najbliższego często wśród kandydatów nie ma, a odległość √(z² + r²) do kandydata o r obok pozwala wierzchołkowi na wysokości z zejść do zera. Sześcian przy 64: ponad 1 % wierzchołków owiniętej folii na powierzchni albo pod nią. Ten sam błąd ma dociąganie: na sześcianie `pull` i nawet sam skin mają wierzchołki 0.006 h od celu. Nie pomogły: odległość do płaszczyzny kandydata (na krawędziach wypukłych kwadratowy narożnik offsetu, zygzak, 1 486 odwróconych przy 128) ani zachłanne zejście po sąsiadach trójkątów celu (utyka na garbach). Działają kubełki celu: kostki `TARGET_BIN`³ = 2³ komórek z listami trójkątów, których prostopadłościan powiększony o `TARGET_REACH` = 0.75 h przecina kostkę (`clearTargetBins`, `countTargetBins`, `scanTargetBins`, `fillTargetBins` po splacie, `targetBinTris` na `TARGET_BIN_ENTRIES` = 2²⁵ wpisów, nadmiar w `ContactStats.binOverflow`). `nearestOnTarget` przegląda listę kubełka punktu i jest dokładny do 0.75 h, dalej zwraca „co najmniej 0.75 h”.
+
+Test (`test/wrap.ts`, skin jak w GUI, res 64 i 128, porównanie ze skinem i dociąganiem): owijanie bez przebić i odwróconych, CSR bez błędów, χ bez zmian, bez przepełnienia kubełków. Sfera: każdy wierzchołek od 0.250 h do 0.260 h od celu (podniesienie o ugięcie cięciw ok. l²/6R), dociąganie 0.213–0.371 h. Sześcian: 0.250–0.313 h (dociąganie 0.006–0.570 h); załamania > 60° na samych krawędziach (672 przy 64), bo promień offsetu jest mniejszy niż bok trójkąta. Sześcian z górną ścianą pofalowaną falą h/4 o amplitudzie 0.3 h (powierzchnia offsetu płaska do ok. 0.03 h, tylko res 64, przy 128 cel ma 7 mln trójkątów): 340 załamań > 60° wobec 672 na gładkim i 517 przy dociąganiu. Czas owijania 0.1–0.4 s, pofalowany sześcian 4.6 s (listy kubełków po ok. 2 000 trójkątów).
+
+Modele (GUI: jednolita, kolaps, upraszczanie, bez naprawy; przebicia / odwrócone, średnia odległość od celu, załamania > 60° / > 90°):
+
+| model, res | skin + QEM | dociąganie + QEM | owijanie + QEM |
+|---|---|---|---|
+| `7_st_planes45`, 64 | 0 / 0, 0.76 h, 417 / 31 | 1 / 1, 0.54 h, 695 / 189 | 0 / 0, 0.55 h, 495 / 53 |
+| `7_st_planes45`, 128 | | 0 / 0, 0.48 h, 1 293 / 234 | 0 / 0, 0.45 h, 985 / 105 |
+| `7_st_planes45`, 256 | 0 / 0, 0.67 h, 1 207 / 100 | 4 / 2, 0.44 h, 1 388 / 90 | 0 / 0, 0.41 h, 1 398 / 70 |
+| radiowóz, 64 | 0 / 0, 1.61 h, 150 / 3 | 0 / 0, 1.45 h, 207 / 11 | 0 / 1, 1.43 h, 132 / 17 |
+| radiowóz, 128 | | 3 / 2, 1.56 h, 813 / 154 | 0 / 1, 1.53 h, 567 / 121 |
+| stforek, 64 | 0 / 0, 0.73 h, 144 / 0 | 0 / 1, 0.52 h, 196 / 22 | 0 / 1, 0.45 h, 136 / 28 |
+| stforek, 128 | | 0 / 0, 0.65 h, 144 / 14 | 0 / 0, 0.58 h, 78 / 5 |
+
+Owijanie po upraszczaniu (na długich cięciwach QEM) wypadało gorzej: `7_st_planes45` przy 64 21–36 przebić. Podłoga kontaktu z odstępu do przeciwległego arkusza folii (oba arkusze cienkiej blachy schodzą najwyżej do odstępu 0.5–1 h) nic nie zmieniała i odpadła. Owijanie kosztuje: `7_st_planes45` (141 tys. trójkątów celu) 1.3–2.6 s przy 64 i 2.8 s przy 256 (dociąganie 0.1 s i 1.9 s), radiowóz 2.6 s przy 64, prawie cały czas to przeglądanie list kubełków.
+
+GUI: `wrap` (domyślnie włączony) przy włączonym `pull`; info pokazuje załamania (`measureFolds`) i odległość wierzchołków od celu (`measureContact`).
+
 ## Kontrola siatki folii
 
 Niezmienniki siatki, które mają pilnować każdej operacji na niej (`clearCheck`, `measureQuality`, `binFoil`, `intersectFoil`, `CheckStats`, flagi w `foilCheck`):
@@ -331,7 +366,7 @@ Test: folia to icosfera R + skin (+δ) poziomów 1–4 wgrana z CPU, cel to sfer
 
 Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h przebicia na zaokrąglonych krawędziach, dwie sklejone sfery do 0.41 h odstępu nad rowkiem zapchanym przez naprawę.
 
-## Stan na 2026-10-08
+## Stan na 2026-10-11
 
 - Build artefaktu i typecheck przechodzą.
 - `test/mud.ts` przechodzi na GPU: `nix develop -c /run/current-system/sw/bin/bun ./test/mud.ts` w `packages/engine`. Bun 1.3.13 z flake'a pada segfaultem w Dawnie, więc trzeba systemowego 1.4.2. Instancja Dawna musi zostać osiągalna (`navigator.gpu`), inaczej proces kończy się `std::system_error: Invalid argument`.
@@ -343,17 +378,18 @@ Siatka z Surface Nets przy res 64–128: sfera ≤ 0.02 h, sześcian do 0.12 h p
 - `test/burial.ts` przechodzi, a `test/mesh.ts` ma przypadki ze skinem poniżej h/2: folia jest szczelna (χ = 2), sfera zgadza się ze Steinerem dla 0.6 h do 0.13 %.
 - `test/chord.ts` przechodzi. Odchyłkę cięciw mierzy `measureChord` (sekcja wyżej).
 - GUI buduje folię po wczytaniu modelu i pokazuje ją półprzezroczyście z polem i objętością (`docs/gui.md`).
-- CSR sąsiedztwa (`adjacency`, `vertEdges`) buduje się po każdej siatce folii (sekcja Dociąganie folii do celu); pętla Jacobiego jeszcze z niego nie korzysta.
+- CSR sąsiedztwa (`adjacency`, `vertEdges`) buduje się po każdej siatce folii (sekcja Dociąganie folii do celu); korzysta z niego pętla Jacobiego owijania.
+- `test/wrap.ts` przechodzi (sekcja Owijanie), pozostałe testy silnika też.
 
 ## Następne kroki
 
 1. Punkty obserwacji zamiast rzutów: środki największych pustych kul (oś przyśrodkowa wolnej przestrzeni) rozglądają się wokół, żeby zobaczyć przerwy między palcami; komórki, których żaden punkt nie widzi, stają się ścianą floodu.
 2. Uchwyty z częściowego wypełniania (rewolwer χ −6 przy progu 0.9): mostki nad szczelinami z tunelami pod spodem. Do zmierzenia, czy tunele są cienkie (wtedy domknąć je naprawą albo progiem otoczenia) czy to rzeczywiste przejścia.
 3. Miejsca zakopane mimo s na podłodze wskazują, gdzie potrzebna jest gęstsza kratka (bloki).
-4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania. Dociąganie: po uśrednianiu kroku z sąsiadami zostaje ok. 2× więcej załamań niż bez dociągania.
+4. Remesh dalej: podział krawędzi tam, gdzie pokrycie ≫ 1; dopisuje na końcu buforów, bez kompaktowania.
 5. Symetria: kanoniczny układ assetu (góra, lewo–prawo, przód–tył) i symetryczne wyniki (uśrednianie z lustrem, remes połowy).
 6. Sprawdzić hipotezę o +0.83 % w `measureMud` na sześcianie obróconym względem kratki.
-7. Po remeshu: test zbieżności Jacobiego z Chebyshevem na gotowym CSR, kontakt z celem, model wzrostu.
+7. Owijanie: koszt (kubełki celu 1 komórka zamiast 2, mniej podstepów albo Chebyshev z ω > 1 po pomiarze zbieżności), dokładny `nearestOnTarget` w dociąganiu, `pushChords` i kontroli odstępu QEM (te same błędy przy trójkątach celu mniejszych od komórki), wierzchołki bez masy przy ścianach z naprawy (stopnie 0.35 h), potem model wzrostu.
 
 ## Pomysł na później: wzrost zamiast remeshu
 

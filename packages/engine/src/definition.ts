@@ -27,6 +27,8 @@ import {
   SYM_THETAS,
   VIS_HIST_BINS,
   SHADER_NAMES,
+  TARGET_BIN_ENTRIES,
+  TARGET_BINS,
   SWEEP_BYTES,
   UNIFORM_STRIDE,
   type IncludeName,
@@ -187,6 +189,12 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     label: BUFFER_LABELS.wrapStats,
     readback: true,
   });
+  const wrapVerts = engine.buffer(engine.type("WrapVertex"), { label: BUFFER_LABELS.wrapVerts, count: LIMITS.MAX_VERTS });
+  const wrapPush = engine.buffer(engine.type("WrapPush"), { label: BUFFER_LABELS.wrapPush, count: LIMITS.MAX_VERTS });
+  const targetBinCount = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.targetBinCount, count: TARGET_BINS });
+  const targetBinStart = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.targetBinStart, count: TARGET_BINS + 1 });
+  const targetBinTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.targetBinTris, count: TARGET_BIN_ENTRIES });
+  const contactStats = engine.buffer(engine.type("ContactStats"), { label: BUFFER_LABELS.contactStats, readback: true });
 
   const read = (resource: BufferResource<any>): BufferResourceUse => ({
     resource,
@@ -788,6 +796,113 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       tris: read(tris),
       chordStats,
     }, { includes: ["grid", "mesh", "field"] }),
+    wrapStart: program("wrapStart", {
+      params: uniform(params),
+      counts,
+      verts,
+      nearTri,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      skin: read(skin),
+      air: read(air),
+      wrapVerts,
+    }, { params: wideParams, includes: ["geometry", "grid", "pull", "pullStart"] }),
+    wrapRest: program("wrapRest", { counts, verts: read(verts), edges }, { params: wideParams }),
+    foilNormals: program("foilNormals", {
+      counts,
+      verts: read(verts),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edgeTris: read(edgeTris),
+      tris: read(tris),
+      wrapVerts,
+    }, { params: wideParams }),
+    suckFoil: program("suckFoil", {
+      params: uniform(params),
+      counts,
+      verts,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinStart: read(targetBinStart),
+      targetBinTris: read(targetBinTris),
+      wrapVerts,
+    }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear", "wrap"] }),
+    contactFoil: program("contactFoil", {
+      params: uniform(params),
+      counts,
+      verts,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinStart: read(targetBinStart),
+      targetBinTris: read(targetBinTris),
+      wrapVerts,
+    }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear", "wrap"] }),
+    clearContact: program("clearContact", { contactStats }),
+    measureContact: program("measureContact", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinStart: read(targetBinStart),
+      targetBinTris: read(targetBinTris),
+      contactStats,
+    }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear"] }),
+    measureFolds: program("measureFolds", {
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      edgeTriCount,
+      edgeTris: read(edgeTris),
+      checkStats,
+    }, { params: wideParams }),
+    chordFoil: program("chordFoil", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      tris: read(tris),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinStart: read(targetBinStart),
+      targetBinTris: read(targetBinTris),
+      wrapPush,
+    }, { includes: ["geometry", "grid", "targetBins", "targetNear", "wrapPushScale"] }),
+    pushFoil: program("pushFoil", {
+      params: uniform(params),
+      counts,
+      verts,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinStart: read(targetBinStart),
+      targetBinTris: read(targetBinTris),
+      wrapVerts,
+      wrapPush,
+    }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear", "wrapPushScale", "wrap"] }),
+    clearTargetBins: program("clearTargetBins", { params: uniform(params), targetBinCount, contactStats }, {
+      size: cell,
+      includes: ["targetBins"],
+    }),
+    countTargetBins: program("countTargetBins", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinCount,
+    }, { params: wideParams, includes: ["targetBins", "targetRange"] }),
+    scanTargetBins: program("scanTargetBins", { params: uniform(params), targetBinCount, targetBinStart }, {
+      size: SCAN_GROUP,
+      params: finalizeParams,
+      includes: ["targetBins", "scan"],
+    }),
+    fillTargetBins: program("fillTargetBins", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      targetBinStart: read(targetBinStart),
+      targetBinCount,
+      wrapPush,
+      targetBinTris,
+      contactStats,
+    }, { params: wideParams, includes: ["targetBins", "targetRange"] }),
   } satisfies Record<ShaderName, unknown>;
 
   return {
@@ -865,6 +980,11 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       symPass,
       symScores,
       symResult,
+      wrapVerts,
+      targetBinCount,
+      targetBinStart,
+      targetBinTris,
+      contactStats,
     },
     programs,
   } as const;

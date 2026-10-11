@@ -9,4 +9,6 @@
     atomicStore(&checkStats.flipped, 0u);
     atomicStore(&checkStats.adjacencyErrors, 0u);
     atomicStore(&checkStats.shortEdges, 0u);
+    atomicStore(&checkStats.folds, 0u);
+    atomicStore(&checkStats.sharpFolds, 0u);
   }

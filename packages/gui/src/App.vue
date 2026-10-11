@@ -38,6 +38,12 @@ watch(pullOffset, (value) => {
   sw?.setPull(value);
   void rebuildFoil();
 });
+/** Dociąganie owijaniem (ssanie, naciąg, kontakt) zamiast krokiem do najbliższego punktu celu. */
+const wrapOn = ref(true);
+watch(wrapOn, (value) => {
+  sw?.setWrap(value);
+  void rebuildFoil();
+});
 /** Relaksacja styczna po dociągnięciu. */
 const relaxOn = ref(true);
 watch(relaxOn, (value) => {
@@ -396,11 +402,15 @@ onUnmounted(() => {
         <option v-for="o in PULLS" :key="o" :value="o">{{ o }} h</option>
       </select>
     </label>
-    <label v-if="pullOffset !== null" title="tangential relaxation after pulling: evens out triangles on the offset surface">
+    <label v-if="pullOffset !== null" title="wrap: suction toward the target, shrinking tension and exact contact at the offset (instead of a step to the nearest point)">
+      wrap
+      <input v-model="wrapOn" type="checkbox" />
+    </label>
+    <label v-if="pullOffset !== null && !wrapOn" title="tangential relaxation after pulling: evens out triangles on the offset surface">
       relax
       <input v-model="relaxOn" type="checkbox" />
     </label>
-    <label v-if="pullOffset !== null && relaxOn" title="flip edges of flat, badly shaped triangle pairs, then relax again">
+    <label v-if="pullOffset !== null && !wrapOn && relaxOn" title="flip edges of flat, badly shaped triangle pairs, then relax again">
       flip
       <input v-model="flipOn" type="checkbox" />
     </label>
@@ -443,6 +453,10 @@ onUnmounted(() => {
         <span :style="{ color: COLORS.flipped }" title="purple: triangles facing into the target (against the distance field), e.g. chords cutting through it">■ flipped {{ foil.check.flipped }}</span> ·
         <span :style="{ color: COLORS.needle }" title="orange: quality 4√3·area/Σ edge² below 0.1">■ needles {{ foil.check.needles }}</span> ·
         <span title="triangles with an edge shorter than 0.05 h (not colored, mostly needles too)">short edges {{ foil.check.shortEdges }}</span> · worst quality {{ foil.check.minQuality.toFixed(3) }}
+      </div>
+      <div class="muted">
+        <span title="edges whose two triangles differ by more than 60° / 90°">folds {{ foil.check.folds }} · sharp {{ foil.check.sharpFolds }}</span> ·
+        <span title="distance of foil vertices from the target (exact up to 0.75 h), vertices left in place by the wrap">contact {{ foil.contact.min.toFixed(2) }}–{{ foil.contact.max.toFixed(2) }} h · held {{ foil.contact.frozen }}</span>
       </div>
       <CoverHistogram :bins="foil.cover" />
       <div v-if="foilIssues" class="error">{{ foilIssues }}</div>

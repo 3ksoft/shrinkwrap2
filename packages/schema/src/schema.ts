@@ -175,6 +175,28 @@ export const $ = scope({
     flipped: "au32",
     adjacencyErrors: "au32",
     shortEdges: "au32",
+    folds: "au32",
+    sharpFolds: "au32",
+  },
+
+  WrapVertex: {
+    normal: "vec3f",
+    bound: "f32",
+    dist: "f32",
+  },
+
+  WrapPush: {
+    x: "ai32",
+    y: "ai32",
+    z: "ai32",
+    count: "au32",
+  },
+
+  ContactStats: {
+    minDist: "au32",
+    maxDist: "au32",
+    frozen: "au32",
+    binOverflow: "au32",
   },
 
   GapStats: {

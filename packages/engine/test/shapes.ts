@@ -181,3 +181,32 @@ export function twoSpheresOffset(radius: number, gap: number, s: number) {
     volume: volume - (Math.PI * (4 * rho + d) * (2 * rho - d) ** 2) / 12,
   };
 }
+
+/**
+ * Sześcian o boku `side` z górną ścianą (z = side / 2) pofalowaną: z += amplitude · sin(2π·waves·x/side) ·
+ * sin(2π·waves·y/side). Na brzegu ściany fala ma zero, więc ściana styka się z bokami bez szczeliny. Górna
+ * ściana ma siatkę `nTop`, reszta `n`.
+ */
+export function bumpyBox(side: number, n: number, nTop: number, waves: number, amplitude: number): Mesh {
+  const box = cube(side, n);
+  const faceVerts = (n + 1) ** 2;
+  const verts = box.verts.slice(0, 5 * faceVerts);
+  const tris = box.tris.slice(0, 10 * n * n);
+  const base = verts.length;
+  const h = side / 2;
+  for (let j = 0; j <= nTop; j++) {
+    for (let i = 0; i <= nTop; i++) {
+      const x = -h + (side * i) / nTop;
+      const y = -h + (side * j) / nTop;
+      const z = h + amplitude * Math.sin((2 * Math.PI * waves * x) / side) * Math.sin((2 * Math.PI * waves * y) / side);
+      verts.push([x, y, z]);
+    }
+  }
+  for (let j = 0; j < nTop; j++) {
+    for (let i = 0; i < nTop; i++) {
+      const a = base + j * (nTop + 1) + i;
+      tris.push([a, a + 1, a + nTop + 2], [a, a + nTop + 2, a + nTop + 1]);
+    }
+  }
+  return { verts, tris };
+}

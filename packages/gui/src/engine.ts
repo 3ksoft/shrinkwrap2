@@ -28,6 +28,9 @@ import {
   UNIFORM_STRIDE,
   VIEW_CONE,
   VIS_HIST_AREA_SCALE,
+  TARGET_BIN,
+  WRAP_ITERATIONS,
+  WRAP_SUBSTEPS,
   wideWorkgroups,
 } from "@shrinkwrap/engine";
 import type { TargetMesh } from "./mesh";
@@ -78,7 +81,9 @@ export interface FoilStats {
   /** Odległość od celu do folii od strony celu, w h: maksimum, średnia ważona polem, trójkąty celu głębiej niż pas. */
   gap: { max: number; mean: number; unreached: number };
   /** Kontrola siatki: pary trójkątów, które się przecinają, igły, najgorsza jakość, przepełnione kubełki. */
-  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number; shortEdges: number };
+  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number; shortEdges: number; folds: number; sharpFolds: number };
+  /** Odległość wierzchołków folii z masą od celu w h (dokładnie do zasięgu kubełków celu), wierzchołki bez masy po owijaniu, przepełnienie kubełków celu. */
+  contact: { min: number; max: number; frozen: number; binOverflow: number };
   /** Pokrycie: pole folii w koszykach log₂(pole widocznego celu najbliższego trójkątowi / pole trójkąta), COVER_HIST_BINS na [−COVER_HIST_LOG2, COVER_HIST_LOG2]; pokrycie 0 w pierwszym. */
   cover: number[];
 }
@@ -124,6 +129,10 @@ export async function createEngine() {
   const resources = sw.resources;
   const programs = sw.programs;
 
+  // Harmonogram iteracji owijania: bez przyspieszenia Chebysheva (ω = 1, γ = 1).
+  const iterations = new Float32Array((WRAP_ITERATIONS * UNIFORM_STRIDE) / 4);
+  for (let k = 0; k < WRAP_ITERATIONS; k++) iterations.set([1, 1], (k * UNIFORM_STRIDE) / 4);
+  device.queue.writeBuffer(resources.iteration.gpu, 0, iterations);
   const sweeps = new Uint32Array((3 * UNIFORM_STRIDE) / 4);
   for (let axis = 0; axis < 3; axis++) sweeps[(axis * UNIFORM_STRIDE) / 4] = axis;
   device.queue.writeBuffer(resources.sweep.gpu, 0, sweeps);
@@ -165,6 +174,8 @@ export async function createEngine() {
   let adaptive = false;
   /** Dociąganie folii do celu na `params.pullOffset` (w h); wyłączone zostawia folię na skinie. */
   let pull = false;
+  /** Dociąganie owijaniem przed upraszczaniem (ssanie, naciąg, kontakt) zamiast kroku do najbliższego punktu celu. */
+  let wrap = true;
   /** Relaksacja styczna po dociągnięciu: wyrównuje trójkąty po powierzchni offsetu. */
   let relax = true;
   /** Flipy krawędzi spłaszczonych trójkątów po relaksacji, potem druga relaksacja. */
@@ -259,6 +270,12 @@ export async function createEngine() {
           // Najbliższy trójkąt celu w komórkach pasa: czyta go wypełnianie zakrytego i renderer folii
           // (wygląd celu pod folią).
           pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
+          // Kubełki celu: dokładny najbliższy punkt dla owijania.
+          const targetBins = Math.ceil(Math.ceil(res / TARGET_BIN) / CELL_GROUP);
+          pass.run(programs.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] });
+          pass.run(programs.countTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
+          pass.run(programs.scanTargetBins, { workgroups: [1, 1, 1] });
+          pass.run(programs.fillTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
           if (analyzed && params.visibilityThreshold > 0) {
             // Wypełnianie zakrytego: jump flooding roznosi najbliższą komórkę celu na całą kratkę,
             // a komórka z zakrytym najbliższym trójkątem we wnęce staje się błotkiem.
@@ -373,8 +390,32 @@ export async function createEngine() {
               adjacency();
             }
           }
-          if (!pull && simplify) simplification();
-          if (pull) {
+          // Owijanie: wierzchołki z masą i górna granica kontaktu, krawędź → trójkąty dla normalnych, potem podstepy:
+          // krawędzie skrócone względem obecnej długości, ssanie w stronę celu, iteracje Jacobiego więzów krawędzi z kontaktem
+          // po każdej i kontakt cięciw; na końcu długości spoczynkowe z nowych pozycji.
+          const wrapping = () => {
+            pass.run(programs.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+            for (let step = 0; step < WRAP_SUBSTEPS; step++) {
+              pass.run(programs.wrapRest, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.suckFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              for (let k = 0; k < WRAP_ITERATIONS; k++) {
+                pass.run(programs.solveDistance, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+                pass.run(programs.chebyshev, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) }, { dynamicOffsets: { iteration: k * UNIFORM_STRIDE } });
+                pass.run(programs.contactFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              }
+              pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+            pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          };
+          // Dociąganie na offset owijaniem (przed upraszczaniem) albo krokiem do najbliższego punktu.
+          const nearest = pull && !wrap;
+          if (pull && wrap) wrapping();
+          if (!nearest && simplify) simplification();
+          if (nearest) {
             // Krok do najbliższego punktu celu na offsecie, uśredniony z sąsiadami (bez fałd na nierównościach
             // drobniejszych niż krok siatki), potem zapas dla więzu cięciw.
             pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
@@ -459,9 +500,13 @@ export async function createEngine() {
           pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
           pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
           pass.run(programs.checkAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          // Załamania (krawędź → trójkąty z pokrycia wyżej) i odległość wierzchołków folii od celu.
+          pass.run(programs.measureFolds, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.clearContact, { items: 1 });
+          pass.run(programs.measureContact, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
         });
       });
-      const [counts, stats, mud, gapStats, gapBins, checkStats, coverBins] = await Promise.all([
+      const [counts, stats, mud, gapStats, gapBins, checkStats, coverBins, contactStats] = await Promise.all([
         resources.counts.readback({ dropIfBusy: false }),
         resources.meshStats.readback({ dropIfBusy: false }),
         resources.mudStats.readback({ dropIfBusy: false }),
@@ -469,6 +514,7 @@ export async function createEngine() {
         resources.gapHistogram.readback({ dropIfBusy: false, count: GAP_HIST_BINS }),
         resources.checkStats.readback({ dropIfBusy: false }),
         resources.coverHistogram.readback({ dropIfBusy: false, count: COVER_HIST_BINS }),
+        resources.contactStats.readback({ dropIfBusy: false }),
       ]);
       const check = checkStats as FoilStats["check"];
       const { maxDist, unreached } = gapStats as { maxDist: number; unreached: number };
@@ -484,6 +530,11 @@ export async function createEngine() {
         gap: { max: new Float32Array(new Uint32Array([maxDist]).buffer)[0]! / h, mean, unreached },
         check: { ...check, minQuality: new Float32Array(new Uint32Array([check.minQuality]).buffer)[0]! },
         cover: (coverBins as number[]).map((a) => a / VIS_HIST_AREA_SCALE),
+        contact: (() => {
+          const c = contactStats as { minDist: number; maxDist: number; frozen: number; binOverflow: number };
+          const f = (bits: number) => new Float32Array(new Uint32Array([bits]).buffer)[0]! / h;
+          return { min: f(c.minDist), max: f(c.maxDist), frozen: c.frozen, binOverflow: c.binOverflow };
+        })(),
       } as FoilStats;
     },
 
@@ -518,6 +569,11 @@ export async function createEngine() {
         params.pullOffset = offset;
         writeParams();
       }
+    },
+
+    /** Dociąganie owijaniem zamiast krokiem do najbliższego punktu od następnego `buildFoil` (gdy dociąganie włączone). */
+    setWrap(value: boolean): void {
+      wrap = value;
     },
 
     /** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h zaraz po Surface Nets od następnego `buildFoil`. */

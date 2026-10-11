@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -60,6 +60,10 @@ device.queue.writeBuffer(r.carvePass.gpu, 0, carve);
 const levels = new Float32Array((SYM_LEVELS.length * UNIFORM_STRIDE) / 4);
 SYM_LEVELS.forEach(({ thetaSpan, offsetSpan }, k) => levels.set([thetaSpan, offsetSpan], (k * UNIFORM_STRIDE) / 4));
 device.queue.writeBuffer(r.symPass.gpu, 0, levels);
+// Harmonogram iteracji owijania: bez przyspieszenia Chebysheva (ω = 1, γ = 1).
+const iterations = new Float32Array((WRAP_ITERATIONS * UNIFORM_STRIDE) / 4);
+for (let k = 0; k < WRAP_ITERATIONS; k++) iterations.set([1, 1], (k * UNIFORM_STRIDE) / 4);
+device.queue.writeBuffer(r.iteration.gpu, 0, iterations);
 
 /**
  * Błotko wokół `mesh`: pole odległości i powietrze. `flood` puszcza powietrze z brzegu kratki dowolną
@@ -104,6 +108,14 @@ export async function buildMud(
   await run(timing, [
     ["clearGrid", (pass) => pass.run(p.clearGrid, { workgroups: [cells, cells, cells] })],
     ["splatDistance", (pass) => pass.run(p.splatDistance, { workgroups: wideWorkgroups(mesh.tris.length) })],
+  ]);
+  // Kubełki celu do dokładnego najbliższego punktu (owijanie).
+  const targetBins = Math.ceil(Math.ceil(res / TARGET_BIN) / CELL_GROUP);
+  await run(timing, [
+    ["clearTargetBins", (pass) => pass.run(p.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] })],
+    ["countTargetBins", (pass) => pass.run(p.countTargetBins, { workgroups: wideWorkgroups(mesh.tris.length) })],
+    ["scanTargetBins", (pass) => pass.run(p.scanTargetBins, { workgroups: [1, 1, 1] })],
+    ["fillTargetBins", (pass) => pass.run(p.fillTargetBins, { workgroups: wideWorkgroups(mesh.tris.length) })],
   ]);
   if (hidden !== undefined) {
     // Wypełnienie zakrytego: najbliższy trójkąt celu w każdej komórce, a gdy jest poniżej progu
@@ -278,6 +290,30 @@ export const repairPasses = (res: number): [string, PassBody][] => {
     ...adjacencyPasses(),
   ]);
 };
+
+/**
+ * Owijanie: wierzchołki z masą i górna granica kontaktu, krawędź → trójkąty dla normalnych, potem podstepy: krawędzie
+ * skrócone względem obecnej długości (naciąg folii, która się kurczy), ssanie w stronę celu, iteracje Jacobiego więzów
+ * krawędzi z kontaktem po każdej i kontakt cięciw. Na końcu długości spoczynkowe z nowych pozycji.
+ */
+export const wrapPasses = (): [string, PassBody][] => [
+  ["wrapStart", (pass) => pass.run(p.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+  ...Array.from({ length: WRAP_SUBSTEPS }).flatMap((): [string, PassBody][] => [
+    ["wrapRest", (pass) => pass.run(p.wrapRest, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+    ["foilNormals", (pass) => pass.run(p.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["suckFoil", (pass) => pass.run(p.suckFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ...Array.from({ length: WRAP_ITERATIONS }).flatMap((_, k): [string, PassBody][] => [
+      ["solveDistance", (pass) => pass.run(p.solveDistance, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+      ["chebyshev", (pass) => pass.run(p.chebyshev, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) }, { dynamicOffsets: { iteration: k * UNIFORM_STRIDE } })],
+      ["contactFoil", (pass) => pass.run(p.contactFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ]),
+    ["chordFoil", (pass) => pass.run(p.chordFoil, { indirectBuffer: r.triDispatch })],
+    ["pushFoil", (pass) => pass.run(p.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ]),
+  ["restEdges", (pass) => pass.run(p.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+];
 
 export async function buildSurface(timing: Timing, res: number, levels = 0, pull = false, relax = false, flip = false, collapse = true, simplify = false, repair = false) {
   const cells = Math.ceil(res / CELL_GROUP);

@@ -49,6 +49,22 @@ export const SIMPLIFY_ROUNDS = 40;
  * (do środka, z warunkiem łącza i bez trójkątów zdegenerowanych); stałe w `includes/repairFan.wgsl`.
  */
 export const REPAIR_ROUNDS = 3;
+/**
+ * Owijanie (`wrapStart`, potem WRAP_SUBSTEPS podstepów): krawędzie skrócone do WRAP_SHRINK obecnej długości
+ * (`wrapRest`), ssanie w stronę celu (`foilNormals`, `suckFoil`, krok WRAP_SUCTION), WRAP_ITERATIONS iteracji Jacobiego
+ * więzów krawędzi, każda z kontaktem (`contactFoil`), i kontakt cięciw (`chordFoil`, `pushFoil`). Stałe w shaderach.
+ */
+export const WRAP_SUBSTEPS = 40;
+export const WRAP_ITERATIONS = 8;
+/**
+ * Kubełki celu do dokładnego najbliższego punktu: kostki TARGET_BIN³ komórek, w każdej trójkąty celu bliższe niż
+ * TARGET_REACH · h (prostopadłościanem); wspólna tablica list ma TARGET_BIN_ENTRIES wpisów. Te same liczby w
+ * `includes/targetBins.wgsl`.
+ */
+export const TARGET_BIN = 2;
+export const TARGET_REACH = 0.75;
+export const TARGET_BINS = Math.ceil(LIMITS.MAX_GRID_RES / TARGET_BIN) ** 3;
+export const TARGET_BIN_ENTRIES = 1 << 25;
 /** Grupa sumy prefiksowej listy sąsiadów; ta sama liczba w `includes/scan.wgsl`. */
 export const SCAN_GROUP = 256;
 /** Domyślna tolerancja płaskości scalania w h (`Params.adaptTolerance`). */
@@ -224,10 +240,24 @@ export const SHADER_NAMES = [
   "intersectFoil",
   "clearChord",
   "measureChord",
+  "wrapStart",
+  "wrapRest",
+  "foilNormals",
+  "suckFoil",
+  "contactFoil",
+  "clearContact",
+  "measureContact",
+  "measureFolds",
+  "clearTargetBins",
+  "countTargetBins",
+  "scanTargetBins",
+  "fillTargetBins",
+  "chordFoil",
+  "pushFoil",
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -303,6 +333,12 @@ export const BUFFER_LABELS = {
   symPass: "symPass",
   symScores: "symScores",
   symResult: "symResult",
+  wrapVerts: "wrapVerts",
+  targetBinCount: "targetBinCount",
+  targetBinStart: "targetBinStart",
+  targetBinTris: "targetBinTris",
+  wrapPush: "wrapPush",
+  contactStats: "contactStats",
 } as const;
 
 /** Dispatch 1D rozłożony na dwa wymiary, gdy grup jest więcej niż limit jednego wymiaru. */
