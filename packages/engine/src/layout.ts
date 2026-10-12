@@ -104,6 +104,15 @@ export const FOIL_DRAWS = 4;
 export const VIS_VIEW_RAYS = 48;
 /** Promień otwarcia wolnej przestrzeni przy rzeźbieniu, w komórkach; ta sama stała w `includes/carve.wgsl`. */
 export const CARVE_WIDTH = 1;
+/** Sondy rzeźbienia: kostka (komórki), promienie na sondę i zasięg promienia (komórki); te same liczby w `includes/carve.wgsl`. */
+export const PROBE_BLOCK = 4;
+export const PROBE_RAYS = 64;
+export const PROBE_REACH = 32;
+/** Kratka zgrubna (szablon rzeźbienia): res / COARSE, ten sam początek; ta sama liczba w `includes/coarse.wgsl`. */
+export const COARSE = 4;
+/** Najmniejsza rozdzielczość, przy której buduje się szablon zgrubny. */
+export const COARSE_MIN_RES = 128;
+export const PROBE_SLOTS = Math.ceil(LIMITS.MAX_GRID_RES / PROBE_BLOCK) ** 3;
 /** Domyślna tolerancja rzutu: półkąt stożka. */
 export const VIEW_CONE = (30 * Math.PI) / 180;
 /** Histogram widoczności celu: koszyki na [0, VIS_HIST_MAX], ostatni zbiera resztę; te same liczby w `histogramVisibility.wgsl`. */
@@ -162,6 +171,11 @@ export const SHADER_NAMES = [
   "floodAxis",
   "carveView",
   "widenAir",
+  "clearProbes",
+  "seedProbes",
+  "carveProbes",
+  "fillCoarse",
+  "copyCoarse",
   "settleHeld",
   "repairMud",
   "seedNearAir",
@@ -261,7 +275,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap", "probe", "coarse"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -293,6 +307,8 @@ export const BUFFER_LABELS = {
   jump: "jump",
   adaptPass: "adaptPass",
   carvePass: "carvePass",
+  probeSlots: "probeSlots",
+  coarseAir: "coarseAir",
   foilDist: "foilDist",
   foilTri: "foilTri",
   targetGap: "targetGap",

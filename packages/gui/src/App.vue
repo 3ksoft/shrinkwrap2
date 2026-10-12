@@ -85,6 +85,17 @@ watch(tolerance, (value) => {
 });
 /** Błotko: flood z brzegu kratki albo rzeźbienie liniami prostymi z rzutów. */
 const mudKind = ref<"flood" | "views">("views");
+/** Przy rzeźbieniu z rzutów: sondy przy celu i szablon zgrubny (ślepe otwory). */
+const probesOn = ref(true);
+watch(probesOn, (value) => {
+  sw?.setProbes(value);
+  void rebuildFoil();
+});
+const coarseOn = ref(true);
+watch(coarseOn, (value) => {
+  sw?.setCoarse(value);
+  void rebuildFoil();
+});
 watch(mudKind, (kind) => {
   sw?.setMud(kind);
   void rebuildFoil();
@@ -354,6 +365,8 @@ onMounted(async () => {
     sw = await createEngine();
     // Ustawienia budowy z panelu: watch działa dopiero na zmianę, więc stan początkowy idzie do silnika tu.
     sw.setMud(mudKind.value);
+    sw.setProbes(probesOn.value);
+    sw.setCoarse(coarseOn.value);
     sw.setAdaptive(meshKind.value === "adaptive");
     sw.setPull(pullOffset.value);
     sw.setWrap(wrapOn.value);
@@ -449,6 +462,14 @@ onUnmounted(() => {
         <option value="flood">flood</option>
         <option value="views">views</option>
       </select>
+    </label>
+    <label v-if="mudKind === 'views'" title="carving probes in the air near the target: concave corners the views miss, only towards target triangles the views see">
+      probes
+      <input v-model="probesOn" type="checkbox" />
+    </label>
+    <label v-if="mudKind === 'views'" title="coarse template (res / 4, from res 128): blind holes narrower than a coarse cell stay mud, lines carve through them only when they come out the other side">
+      coarse
+      <input v-model="coarseOn" type="checkbox" />
     </label>
     <label>
       mesh

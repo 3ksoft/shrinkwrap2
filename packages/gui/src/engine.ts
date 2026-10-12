@@ -20,6 +20,10 @@ import {
   GAP_HIST_MAX,
   VIS_VIEWS,
   CARVE_WIDTH,
+  COARSE,
+  COARSE_MIN_RES,
+  PROBE_RAYS,
+  PROBE_SLOTS,
   LIMITS,
   LINE_GROUP,
   SKIN_FLOOR,
@@ -34,6 +38,7 @@ import {
   WRAP_SUBSTEPS,
   wideWorkgroups,
 } from "@shrinkwrap/engine";
+import type { ComputePassRunner } from "@sandblaster/core";
 import type { TargetMesh } from "./mesh";
 import type { FoilMesh } from "./obj";
 
@@ -188,6 +193,9 @@ export async function createEngine() {
   let repair = true;
   /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie proste z rzutów `VIS_VIEWS`. */
   let mudMode: "flood" | "views" = "flood";
+  /** Przy rzeźbieniu z rzutów: sondy przy celu (kąty wklęsłe) i szablon zgrubny (ślepe otwory węższe od komórki res / COARSE). */
+  let probes = true;
+  let coarseTemplate = true;
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
   const setGrid = (res: number) => {
     const h = (2 + 2 * SKIN) / (res - 8);
@@ -266,8 +274,57 @@ export async function createEngine() {
       const cells = Math.ceil(res / CELL_GROUP);
       const lines = Math.ceil(res / LINE_GROUP);
       const grid = { workgroups: [cells, cells, cells] } as const;
+          // Naprawa stawia ściany w `skin`, a `air` odbudowuje dopiero kolejny flood albo rzeźbienie, więc
+          // ostatnim krokiem jest powietrze.
+      const carveMud = (pass: ComputePassRunner, grid: { workgroups: readonly [number, number, number] }, lines: number) => {
+          for (let repair = 0; repair <= REPAIR_PASSES; repair++) {
+            if (repair > 0) pass.run(programs.repairMud, grid);
+            pass.run(programs.seedAir, grid);
+            if (mudMode === "views") {
+              VIS_VIEWS.forEach((_, k) => pass.run(programs.carveView, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }));
+              // Sondy przy celu: promienie we wszystkie strony z powietrza 2–6 h od celu, linia tylko do widocznego trójkąta celu
+              // (kąty wklęsłe, których rzuty nie widzą, ale nie wnętrze pod połą). Wymagają widoczności z analizy.
+              if (analyzed && probes) {
+                pass.run(programs.clearProbes, { workgroups: wideWorkgroups(PROBE_SLOTS) });
+                pass.run(programs.seedProbes, grid);
+                pass.run(programs.carveProbes, { workgroups: wideWorkgroups(PROBE_SLOTS * PROBE_RAYS) });
+              }
+              // Poszerzenie po otwarciu wolnej przestrzeni (`wide` w carve.wgsl); runda w carvePass.view.
+              for (let round = 0; round < CARVE_WIDTH; round++) pass.run(programs.widenAir, grid, { dynamicOffsets: { carvePass: round * UNIFORM_STRIDE } });
+              continue;
+            }
+            for (let round = 0; round < FLOOD_ROUNDS; round++) {
+              for (let axis = 0; axis < 3; axis++) {
+                pass.run(programs.floodAxis, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
+              }
+            }
+          }
+      };
+      // Szablon zgrubny rzeźbienia: to samo błotko na kratce res / COARSE (ten sam początek, krok COARSE · h) w osobnym
+      // zgłoszeniu, bo `params` są inne. Ślepe otwory węższe od komórki zgrubnej się w nim zapychają, a kratka pełna
+      // rzeźbi w nich tylko odcinki na wylot (`allowed` w carveView i carveProbes).
+      const coarse = mudMode === "views" && coarseTemplate && res >= COARSE_MIN_RES;
+      if (coarse) {
+        const r = res / COARSE;
+        Object.assign(params, { res: r, h: COARSE * h, ramp: 2 * COARSE * h });
+        writeParams();
+        const c = Math.ceil(r / CELL_GROUP);
+        const coarseGrid = { workgroups: [c, c, c] } as const;
+        sw.engine.submit((encoder) => {
+          encoder.compute({ label: "coarse" }, (pass) => {
+            pass.run(programs.fillCoarse, { workgroups: wideWorkgroups((LIMITS.MAX_GRID_RES / COARSE) ** 3) });
+            pass.run(programs.clearGrid, coarseGrid);
+            pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
+            pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
+            carveMud(pass, coarseGrid, Math.ceil(r / LINE_GROUP));
+            pass.run(programs.copyCoarse, { workgroups: wideWorkgroups(r ** 3) });
+          });
+        });
+        setGrid(res);
+      }
       sw.engine.submit((encoder) => {
         encoder.compute({ label: "foil" }, (pass) => {
+          if (!coarse) pass.run(programs.fillCoarse, { workgroups: wideWorkgroups((LIMITS.MAX_GRID_RES / COARSE) ** 3) });
           pass.run(programs.clearGrid, grid);
           pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
           // Najbliższy trójkąt celu w komórkach pasa: czyta go wypełnianie zakrytego i renderer folii
@@ -291,23 +348,7 @@ export async function createEngine() {
             );
             pass.run(programs.markHidden, grid);
           }
-          // Naprawa stawia ściany w `skin`, a `air` odbudowuje dopiero kolejny flood albo rzeźbienie, więc
-          // ostatnim krokiem jest powietrze.
-          for (let repair = 0; repair <= REPAIR_PASSES; repair++) {
-            if (repair > 0) pass.run(programs.repairMud, grid);
-            pass.run(programs.seedAir, grid);
-            if (mudMode === "views") {
-              VIS_VIEWS.forEach((_, k) => pass.run(programs.carveView, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }));
-              // Poszerzenie po otwarciu wolnej przestrzeni (`wide` w carve.wgsl); runda w carvePass.view.
-              for (let round = 0; round < CARVE_WIDTH; round++) pass.run(programs.widenAir, grid, { dynamicOffsets: { carvePass: round * UNIFORM_STRIDE } });
-              continue;
-            }
-            for (let round = 0; round < FLOOD_ROUNDS; round++) {
-              for (let axis = 0; axis < 3; axis++) {
-                pass.run(programs.floodAxis, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
-              }
-            }
-          }
+          carveMud(pass, grid, lines);
           pass.run(programs.clearMesh, { items: 1 });
           pass.run(programs.seedAdapt, grid);
           if (adaptive && analyzed) {
@@ -568,6 +609,16 @@ export async function createEngine() {
     /** Sposób budowy powietrza błotka od następnego `buildFoil`. */
     setMud(value: "flood" | "views"): void {
       mudMode = value;
+    },
+
+    /** Sondy przy celu przy rzeźbieniu z rzutów, od następnego `buildFoil`. */
+    setProbes(value: boolean): void {
+      probes = value;
+    },
+
+    /** Szablon zgrubny rzeźbienia z rzutów (od res COARSE_MIN_RES), od następnego `buildFoil`. */
+    setCoarse(value: boolean): void {
+      coarseTemplate = value;
     },
 
     /** Adaptacyjna rozdzielczość folii od następnego `buildFoil`. */

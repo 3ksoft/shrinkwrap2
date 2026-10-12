@@ -15,6 +15,8 @@ import {
   CHECK_BIN_ENTRIES,
   SCAN_GROUP,
   VIS_VIEWS,
+  PROBE_SLOTS,
+  COARSE,
   ADAPT_LEVELS,
   JUMP_STEPS,
   LIMITS,
@@ -128,6 +130,8 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     label: BUFFER_LABELS.adaptPass,
     size: ADAPT_LEVELS * UNIFORM_STRIDE,
   });
+  const coarseAir = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.coarseAir, count: (LIMITS.MAX_GRID_RES / COARSE) ** 3 });
+  const probeSlots = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.probeSlots, count: PROBE_SLOTS });
   const carvePass = engine.buffer(engine.type("CarvePass"), {
     label: BUFFER_LABELS.carvePass,
     size: VIS_VIEWS.length * UNIFORM_STRIDE,
@@ -290,7 +294,13 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       dist,
       skin: read(skin),
       air,
-    }, { size: cell, includes: ["grid", "visibility", "carve"] }),
+      coarseAir: read(coarseAir),
+    }, { size: cell, includes: ["grid", "visibility", "carve", "coarse"] }),
+    clearProbes: program("clearProbes", { probeSlots }, { params: wideParams }),
+    seedProbes: program("seedProbes", { params: uniform(params), dist, skin: read(skin), air: read(air), probeSlots }, { size: cell, includes: ["grid", "carve"] }),
+    carveProbes: program("carveProbes", { params: uniform(params), dist, skin: read(skin), air, probeSlots, nearTri, targetVisibility: read(targetVisibility), coarseAir: read(coarseAir) }, { params: wideParams, includes: ["grid", "carve", "probe", "coarse"] }),
+    fillCoarse: program("fillCoarse", { coarseAir }, { params: wideParams }),
+    copyCoarse: program("copyCoarse", { params: uniform(params), air: read(air), coarseAir }, { params: wideParams }),
     widenAir: program("widenAir", {
       params: uniform(params),
       carvePass: dynamic(carvePass, CARVE_BYTES),

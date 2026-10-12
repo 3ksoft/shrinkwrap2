@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, COARSE, CARVE_WIDTH, PROBE_RAYS, PROBE_SLOTS, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -74,8 +74,8 @@ export async function buildMud(
   mesh: Mesh,
   res: number,
   skin: number,
-  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE }: { repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number } = {},
-) {
+  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, probes = false, coarse = false, grid }: { repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; probes?: boolean; coarse?: boolean; grid?: { h: number; origin: number } } = {},
+): Promise<{ rounds: number; passes: number; repairs: number; h: number; origin: number }> {
   device.queue.writeBuffer(r.targetVerts.gpu, 0, new Float32Array(mesh.verts.flat()));
   device.queue.writeBuffer(r.targetTris.gpu, 0, new Uint32Array(mesh.tris.flat()));
 
@@ -83,8 +83,15 @@ export async function buildMud(
   let hi = -Infinity;
   for (const v of mesh.verts) for (const c of v) { lo = Math.min(lo, c); hi = Math.max(hi, c); }
   const extent = hi - lo + 2 * skin;
-  const h = extent / (res - 8);
-  const origin = lo - skin - 4 * h;
+  const h = grid?.h ?? extent / (res - 8);
+  const origin = grid?.origin ?? lo - skin - 4 * h;
+  // Szablon zgrubny jak w GUI: to samo błotko z rzutów na kratce res / COARSE (ten sam początek, krok COARSE · h), potem
+  // jego powietrze do `coarseAir`; bez szablonu `coarseAir` z samych jedynek (wszystko dozwolone).
+  if (!grid) await run(timing, [["fillCoarse", (pass) => pass.run(p.fillCoarse, { workgroups: wideWorkgroups((LIMITS.MAX_GRID_RES / COARSE) ** 3) })]]);
+  if (coarse && mud === "views") {
+    await buildMud(timing, mesh, res / COARSE, skin, { repair, mud, probes, grid: { h: COARSE * h, origin } });
+    await run(timing, [["copyCoarse", (pass) => pass.run(p.copyCoarse, { workgroups: wideWorkgroups((res / COARSE) ** 3) })]]);
+  }
   r.params.write({
     gravity: [0, 0, 0],
     dt: 0,
@@ -152,6 +159,17 @@ export async function buildMud(
           (pass) => pass.run(p.carveView, { workgroups: [cells, cells, cells] }, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }),
         ]),
       );
+      if (probes) {
+        // Sondy czytają najbliższy trójkąt komórki stopu (`nearTri`) i jego widoczność (`targetVisibility`, z testu).
+        await run(timing, [
+          ["splatNearest", (pass) => pass.run(p.splatNearest, { workgroups: wideWorkgroups(mesh.tris.length) })],
+        ]);
+        await run(timing, [
+          ["clearProbes", (pass) => pass.run(p.clearProbes, { workgroups: wideWorkgroups(PROBE_SLOTS) })],
+          ["seedProbes", (pass) => pass.run(p.seedProbes, { workgroups: [cells, cells, cells] })],
+          ["carveProbes", (pass) => pass.run(p.carveProbes, { workgroups: wideWorkgroups(PROBE_SLOTS * PROBE_RAYS) })],
+        ]);
+      }
       await run(
         timing,
         Array.from({ length: CARVE_WIDTH }, (_, k): [string, PassBody] => [
