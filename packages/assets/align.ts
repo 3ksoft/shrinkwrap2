@@ -15,7 +15,9 @@
  *    przepływ uśredniony z odbiciem względem osi symetrii sylwetki celu i rozmyty (`regularizeFlow`), potem ten sam PBD
  *    z wierzchołkami wnętrza ciągniętymi do punktu z przepływu (tylko ważny), brzeg dalej do sylwetki,
  * 5. wypiekanie: odkształcona siatka z UV z pozycji przed odkształceniem rysuje obraz i głębię od nowa →
- *    `<model>_aligned.png`, `<model>_aligned_depth.bin`; `sheet.json` wskazuje na nie, oryginały w `alignedFrom`.
+ *    `<model>_aligned.png`, `<model>_aligned_depth.bin`; `sheet.json` wskazuje na nie, oryginały w `alignedFrom`,
+ * 6. barwa (bez `--silhouette`, `tone.ts`): niskie częstotliwości OKLab wypieczonego obrazu z tekstury celu w rzucie,
+ *    brzeg w barwie wnętrza.
  *
  *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb [--silhouette]
  */
@@ -26,6 +28,7 @@ import { parseModel } from "../gui/src/mesh";
 import { registerSheet, sheetPixel, type SheetSpec } from "../gui/src/sheet";
 import { MAGICK } from "./alpha";
 import { meshFromMask, type Mesh2d, type Vec2 } from "./mesh2d";
+import { toneToTexture } from "./tone";
 
 const WORK = 1024;
 const SPACING = 6;
@@ -431,13 +434,14 @@ if (import.meta.main) {
 
   // Wnętrze: szwy, mankiety i pasek leżą na modelu gdzie indziej niż na obrazie, a sylwetka tego nie widzi. Tekstura
   // Trellisa powstała z tego obrazu, więc przepływ obrazu do niej w tym samym rzucie mówi, gdzie co leży na modelu.
+  let rendered: Uint8Array | undefined;
   if (!silhouetteOnly && model.uvs && model.texture) {
     const ext = model.texture.mimeType.split("/")[1]!;
     const [tw, th] = Bun.spawnSync([MAGICK, "identify", "-format", "%w %h", `${ext}:-`], { stdin: model.texture.bytes }).stdout.toString().split(" ").map(Number) as [number, number];
     const texture = new Uint8Array(Bun.spawnSync([MAGICK, `${ext}:-`, "-depth", "8", "rgb:-"], { stdin: model.texture.bytes }).stdout);
     const toward = Float32Array.from({ length: model.positions.length / 3 }, (_, i) =>
       -(model.positions[3 * i]! * view.forward[0] + model.positions[3 * i + 1]! * view.forward[1] + model.positions[3 * i + 2]! * view.forward[2]));
-    const rendered = renderTexture(targetPoints, toward, model.indices, model.uvs, texture, tw, th, w, h);
+    rendered = renderTexture(targetPoints, toward, model.indices, model.uvs, texture, tw, th, w, h);
     const axis = symmetryAxis(targetMask, w, h);
     console.log(`oś symetrii sylwetki celu: kolumna ${axis?.toFixed(1) ?? "-"} z ${w}`);
     aligned = refineByFlow(imageMask, targetMask, w, h, aligned, rgba, W, H, rendered, (round, a, stats) => {
@@ -450,7 +454,12 @@ if (import.meta.main) {
   // Nazwy od modelu: ten sam obraz wyrównuje się inaczej do każdego modelu (TRELLIS.2, Pixal3D).
   const stem = basename(specPath, ".sheet.json");
   const alignedImage = `${stem}_aligned.png`;
-  const baked = bake(aligned, w, h, rgba, W, H, 4, W, H, [0, 0, 0, 0]);
+  let baked = bake(aligned, w, h, rgba, W, H, 4, W, H, [0, 0, 0, 0]);
+  if (rendered) {
+    const tone = toneToTexture(baked, W, H, rendered, w, h);
+    baked = tone.image;
+    console.log(`barwa z tekstury: średnie przesunięcie OKLab ${tone.meanShift.toFixed(3)}`);
+  }
   Bun.spawnSync([MAGICK, "-size", `${W}x${H}`, "-depth", "8", "rgba:-", join(dir, alignedImage)], { stdin: Uint8Array.from(baked, (v) => Math.round(Math.min(Math.max(v, 0), 255))) });
   let depth = spec.depth;
   if (spec.depth && sourceDepth) {

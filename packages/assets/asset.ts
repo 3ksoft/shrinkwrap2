@@ -10,11 +10,13 @@
  * 4. Trellis z gotową alfą (bez BiRefNet) → `<name>.glb`; `--trellis pixal3d`: Pixal3D z trellis.cpp 0.8 (kamera
  *    rzutu z `--fov`) → `<name>_pixal3d.glb`, obrócony z jego układu (góra −Z, przód +Y) do glTF (Y w górę),
  * 5. tylko `34`: arkusz rzutów (edit, ujęcie 3/4 jako referencja), wycięty → `sheet.png`,
- * 6. opis rzutów dla GUI (`sheet-spec.ts`) → `<name>.sheet.json`: przy `front` jeden rzut z ujęcia
+ * 6. obraz rzutów bez światła (`albedo.py`, `--albedo marigold` domyślnie, `hunyuan` albo `none`) → `<obraz>_albedo.png`,
+ * 7. opis rzutów dla GUI (`sheet-spec.ts`) na obrazie z kroku 6 → `<name>.sheet.json`: przy `front` jeden rzut z ujęcia
  *    po upscale (resztę koloru folii GUI bierze z tekstury celu), przy `34` arkusz.
- * 7. głębia względna obrazu rzutów (`depth.ts`, Depth Anything V2 Small) → `<obraz>_depth.bin`, wpis `depth` w
+ * 8. głębia względna obrazu rzutów ze światłem (`depth.ts`, Depth Anything V2 Small) → `<obraz>_depth.bin`, wpis `depth` w
  *    `<name>.sheet.json`.
- * 8. obraz i głębia zgięte do sylwetki modelu w rzucie, a wnętrze do jego tekstury (`align.ts`) → `<name>_aligned.png`, `<name>_aligned_depth.bin`.
+ * 9. obraz i głębia zgięte do sylwetki modelu w rzucie, wnętrze do jego tekstury, a niskie częstotliwości barwy z tekstury
+ *    (`align.ts`, `tone.ts`) → `<name>_aligned.png`, `<name>_aligned_depth.bin`.
  * Wyniki w out/<name>/; krok, którego plik istnieje, jest pomijany.
  *
  *   bun asset.ts --id patrolman
@@ -23,6 +25,7 @@
  *   bun asset.ts --name policewoman --subject out/obraz.subject.json
  */
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
 import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate";
@@ -38,6 +41,8 @@ const TRELLIS_MODELS = "/home/kr/Models/trellis2/";
 const UPSCALER = "ESRGAN-4x-foolhardy_Remacri-F16.gguf";
 /** trellis.cpp 0.8: wycięcie tła (BiRefNet, `--bg-only`) i Pixal3D; TRELLIS.2 robi 0.5.3. */
 const TRELLIS_08 = "/home/kr/Projects/laboratorium/trellis.cpp-0.8/result/bin/trellis-cli";
+/** Środowisko uv z torch dla skryptów Pythona (`albedo.py`, jak `depth-pro.py` i `flow.py`). */
+const ML_PROJECT = join(homedir(), "Projects/laboratorium/ml-depth-pro");
 /** Ujęcia: rendering, cfg i sposób wycięcia tła. */
 const SHOTS: Record<string, { rendering: AssetPrompt["rendering"]; cfg: number; matte: "birefnet" | "chroma" }> = {
   front: { rendering: RENDER_FRONT, cfg: 4.5, matte: "birefnet" },
@@ -57,6 +62,7 @@ const { values } = parseArgs({
     "trellis-seed": { type: "string", default: "6" },
     trellis: { type: "string", default: "trellis2" },
     fov: { type: "string", default: "20" },
+    albedo: { type: "string", default: "marigold" },
   },
 });
 const id = values.name ?? values.id!;
@@ -151,9 +157,21 @@ if (shot === "34") {
   });
 }
 
+// Obraz rzutów bez światła (albedo.py, domyślnie Marigold): model zdejmuje cieniowanie, do obrazu idzie gładki iloraz
+// jasności, barwa i detal zostają. Opis rzutów, wyrównanie i GUI biorą ten obraz; głębia liczy się z obrazu ze światłem.
+const sheetImage = shot === "front" ? up : sheet;
+if (!["marigold", "hunyuan", "none"].includes(values.albedo!)) throw new Error("--albedo: marigold, hunyuan, none");
+const albedoImage = values.albedo === "none" ? sheetImage : join(out, `${basename(sheetImage, ".png")}_albedo.png`);
+await step(albedoImage, `albedo ${values.albedo}`, () => {
+  const proc = Bun.spawnSync(["uv", "run", "-q", "--project", ML_PROJECT, "--with", "diffusers", "--with", "transformers", "--with", "accelerate",
+    "python", join(import.meta.dir, "albedo.py"), sheetImage, albedoImage, values.albedo!]);
+  if (proc.exitCode !== 0) throw new Error(`albedo.py: ${proc.stderr.toString()}`);
+  console.log(proc.stdout.toString().trim());
+});
+
 const spec = join(out, `${modelName}.sheet.json`);
 await step(spec, "opis rzutów", () => {
-  const args = shot === "front" ? [up, spec, "--views", "front"] : [sheet, spec];
+  const args = shot === "front" ? [albedoImage, spec, "--views", "front"] : [albedoImage, spec];
   const proc = Bun.spawnSync(["bun", join(import.meta.dir, "sheet-spec.ts"), ...args]);
   console.log(proc.stdout.toString().trim());
   if (proc.exitCode !== 0) throw new Error(`sheet-spec: ${proc.stderr.toString()}`);
@@ -161,7 +179,6 @@ await step(spec, "opis rzutów", () => {
 
 // Głębia względna obrazu rzutów (depth.ts) w tej samej siatce co obraz; GUI porównuje ją z głębią folii i nie
 // rzutuje tam, gdzie się nie zgadzają (pasmo włosów na obrazie przed czołem, którego model nie ma).
-const sheetImage = shot === "front" ? up : sheet;
 const depth = join(out, `${basename(sheetImage, ".png")}_depth.bin`);
 let depthInfo: { file: string; width: number; height: number } | undefined;
 await step(depth, "głębia", () => {
@@ -181,8 +198,9 @@ if (!specJson.depth) {
   console.log(`opis rzutów: głębia ${depthInfo.width}×${depthInfo.height} → ${spec}`);
 }
 
-// Obraz rzutów zgięty do sylwetki modelu i wnętrzem do jego tekstury (align.ts): proporcje modelu Trellisa różnią się
-// od obrazu (palce, podeszwy), a szwy i mankiety leżą na nim gdzie indziej.
+// Obraz rzutów zgięty do sylwetki modelu i wnętrzem do jego tekstury, potem z niskimi częstotliwościami barwy tekstury
+// (align.ts, tone.ts): proporcje modelu Trellisa różnią się od obrazu (palce, podeszwy), szwy i mankiety leżą na nim
+// gdzie indziej, a ton obrazu ma się zgadzać z teksturą, którą folia pokazuje poza rzutem.
 const aligned = join(out, `${modelName}_aligned.png`);
 await step(aligned, "wyrównanie", () => {
   const proc = Bun.spawnSync(["bun", join(import.meta.dir, "align.ts"), spec, model]);

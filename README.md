@@ -72,7 +72,7 @@ Układ jak w `~/Projects/krystal/packages/webgpu`.
 | `packages/engine/test/adaptive.ts` | adaptacyjne Surface Nets: topologia i liczba wierzchołków przy narzuconej widoczności |
 | `packages/engine/test/wrap.ts` | owijanie: kontakt na offsecie, załamania na fali drobniejszej niż kratka, porównanie z dociąganiem |
 | `packages/gui` | nowe GUI (Vue), zakres w [docs/gui.md](docs/gui.md) |
-| `packages/assets` | łańcuch assetu: ujęcie, upscale, wycinek, Trellis, opis rzutu, głębia, wyrównanie obrazu ([packages/assets/README.md](packages/assets/README.md)) |
+| `packages/assets` | łańcuch assetu: ujęcie, upscale, wycinek, Trellis, albedo obrazu, opis rzutu, głębia, wyrównanie obrazu, barwa z tekstury ([packages/assets/README.md](packages/assets/README.md)) |
 
 Nowy shader wymaga trzech zmian: plik `.wgsl`, nazwa w `SHADER_NAMES` i wpis w `programs` w `definition.ts`. Bufor z rozmiarem innym niż jeden rekord (harmonogramy dynamic offset) dostaje go też w `artifact.ts`, bo runtime nie czyta go z definicji.
 
@@ -391,6 +391,36 @@ Tryb `sheet` w GUI maluje folię obrazem, z którego powstał model (ujęcie z p
 **Perspektywa** (opcja, `assets/perspective.ts`). Depth Pro (`assets/depth-pro.py`, ~/Projects/laboratorium/ml-depth-pro, GPU, 20–30 s) szacuje kąt widzenia ujęcia: agent_f 19.3°, technik 24.6°. Odległość kamery i środek rzutu dopasowane do IoU sylwetek (start z osią na wysokości środka modelu) trafiają do `views[0].perspective`, a `sheetUv` skaluje wtedy jak distance / (distance − z). Technik: IoU 93.3 → 96.3 %, pole celu poza obrazem 5.7 → 2.8 %, po wyrównaniu 0.7 → 0.4 %; kąt z najlepszym IoU (25–30°) zgadza się z Depth Pro, na agent_f kąt nic nie zmienia. Twarz jest jednak gorsza niż ortograficznie (kontur nosa przesunięty: obraz z generatora ma w twarzy mniej perspektywy niż w skali postaci), więc domyślnie rzut jest ortograficzny.
 
 **Głębia.** `assets/depth.ts` (Depth Anything V2 Small, ONNX przez transformers.js, CPU, 10 s, Apache-2.0) zapisuje głębię względną obrazu (`<obraz>_depth.bin`, uint16, wpis `depth` w `sheet.json`). Renderer dopasowuje w przestrzeni obrazu, na rzut i kafel (16 × 16 na obraz), d ≈ a · v + b: d to głębia widocznej powierzchni celu w pikselu (mapa `sheetSeen`), v głębia obrazu. Grupa 128 wątków na kafel: próbki co drugi piksel mapy w wycinku, bez brzegów sylwetki i skoków głębi, sumy w f32 i drzewo w pamięci grupy, potem 3 rundy z odpornym rozrzutem 1.4826 · mediana |reszt| (histogram w pamięci grupy) i próbkami w 2.5 takiego rozrzutu. Puste kafle biorą średnią sąsiadów, prosta w punkcie obrazu idzie dwuliniowo między środkami kafli, a rozrzut rzutu to mediana rozrzutów kafli. Rzut nie kryje, gdzie reszta przekracza 3 rozrzuty (najmniej 0.01), z największą resztą w promieniu 2 pikseli głębi obrazu (na brzegu niezgodnego pasa kolor i głębia mieszają się dwuliniowo); tryb folii `depth` pokazuje niezgodność w heat. Jedna prosta na postać zostawiała rozrzut 0.03–0.04 w gładkich pasach (klatka piersiowa dalej niż w modelu, ręce i nogi bliżej; Depth Pro tak samo), więc tolerancja wynosiła ok. 0.1 (12–15 h), a rondo kapelusza civilian_f z oczami z obrazu na brzegu (niezgodność ok. 0.05) przechodziło. Samo obniżenie tolerancji do 1 rozrzutu usuwało oczy z ronda, ale też obraz ze środka płaszcza (9–18 % pola). Odporny rozrzut jednej prostej ≈ zwykłe odchylenie i 0.1–0.9 % reszt ponad 3σ, więc to wygięcie, nie odstające. Na kaflach: rozrzut 0.0004 na teście, na postaciach ok. 0.006 (offline: civilian_f 0.0067, agent_f 0.0078 z interpolacją między kaflami), odrzucone 2–3.5 % widocznego pola: dolny brzeg ronda, włosy przy twarzy, brzegi klap i poły, czubki butów; płaszcz z przodu zostaje. Sumy atomowe w stałym przecinku przekrzywiały prostą o 2–3 % (zaokrąglenia gładkiej głębi się nie znoszą). Test (`gui/test/sheetDepth.ts`): sfera, głębia afiniczna: a i b każdego kafla do 0.07 % i 0.001; głębia wygięta o 0.05 · (r/R)² z pasem przez sferę bliżej o 0.04 i w magencie: pas odrzucony w 5/5 punktów, poza nim 0/20 ponad tolerancję, barwy jak bez pasa (bez głębi pas przesuwa je o 1.5).
+
+## Albedo i barwa obrazu rzutu
+
+Ujęcia mają w prompcie płaskie światło, a mimo to zostaje w nich cieniowanie (fałdy płaszcza, cienie pod klapami i rondem, ciemniejszy dół płaszcza), a tekstura Trellisa, którą folia pokazuje poza rzutem, jest bez światła. Łańcuch assetu robi dwa kroki: albedo obrazu przed opisem rzutu (`albedo.py`, krok 6 `asset.ts`, `--albedo marigold` domyślnie, `hunyuan` albo `none`; opis rzutu, wyrównanie i GUI biorą obraz bez światła, głębia liczy się z obrazu ze światłem) i barwę z tekstury po wyrównaniu (`tone.ts`, ostatni krok `align.ts`).
+
+**Przeniesienie ilorazu** (`assets/albedo.py`). Model liczy albedo w swojej siatce (Marigold 768, Hunyuan 512), a do obrazu w pełnej rozdzielczości idzie tylko iloraz jasności albedo / obraz: liniowo, rozmyty gaussem σ = 4 px siatki modelu w masce, o średnim logarytmie 0. Detal, szwy i wzory zostają z obrazu, barwa i ogólna jasność też: Marigold rozjaśnia o 3–5× i ciągnie ku niebieskiemu, a iloraz liczony na kanał gasił czerwoną opaskę agentki i szarzył skórę. Przy σ = 1.5 przechodziła blada, pusta twarz z Marigolda (jasne plamy w oczach), a przy σ = 8 zostają fałdy (rozrzut do Trellisa na patrolmanie 0.086 → 0.176).
+
+**Test** (`assets/test/albedo.ts`): sfera z pionowymi pasami w dwóch barwach, światło Lamberta z otoczeniem 0.35. β to nachylenie log(wynik / albedo) względem log L wewnątrz pasów: obraz 1.001, tożsamość 1.001, wyrocznia (prawdziwe albedo w siatce modelu) 0.010 przy rozrzucie 0.007. Modele, mediana z 3 seedów:
+
+| model | β | rozrzut | kontrast pasów |
+|---|---|---|---|
+| Marigold IID appearance v1-1 | −0.002 | 0.023 | ×0.88 |
+| Hunyuan3D-2 delight | −0.054 | 0.077 | ×1.79 |
+| Marigold IID lighting v1-1 | 0.029 | 0.025 | ×1.18 |
+
+Hunyuan rozjaśnia ciemne barwy prawie dwukrotnie, tak jak Trellis zamieniał granat w morski. Marigold lighting na patrolmanie daje kanał R × 0.04 (granat na czerwono), więc odpada.
+
+**Postacie** (`assets/albedo-compare.ts`). Odniesieniem jest tekstura Trellisa w rzucie arkusza, a miarą odporny rozrzut log-ilorazu jasności obraz / tekstura (gauss 8 px siatki 1024, maska zwężona o 6 px):
+
+| | agent_f | civilian_f | patrolman | agentka |
+|---|---|---|---|---|
+| obraz | 0.387 | 0.452 | 0.581 | 0.310 |
+| Hunyuan | 0.252 | 0.201 | 0.280 | 0.272 |
+| Marigold | 0.252 | 0.106 | 0.100 | 0.102 |
+
+Miara nagradza też zgodność z uprzedzeniami Trellisa. Na oko Hunyuan zmienia obraz mało, a Marigold wyraźnie zdejmuje cienie fałd i klap. Przepływ resztkowy wyrównania obrazu z Marigolda (mediana / p95): agent_f 1.39 / 2.71 px, civilian_f 1.49 / 2.95, patrolman 0.70 / 2.05, agentka 1.73 / 9.66, przy 11–42 odwróconych trójkątach.
+
+Wagi: `~/Models/marigold` (Open RAIL++-M) i `~/Models/hunyuan3d-delight` (Tencent Hunyuan 3D 2.0 Community License, terytorium bez UE). UniRelight (Cosmos 7B) nie mieści się w 12 GB, a IC-Light prześwietla obraz i nie daje albedo. Edycja qwen-image-2.1 z promptem „unlit albedo” trzyma kadr (IoU sylwetek 0.985, środek o 0.6 px), ale rysuje płaską, kreskówkową postać (granat patrolmana na średni niebieski, uproszczona twarz) i trwa ok. 7 min na obraz 1024² wobec 20 s Marigolda.
+
+**Barwa z tekstury** (`assets/tone.ts`). Na wypieczonym, wyrównanym obrazie niskie częstotliwości OKLab (L, a i b, gauss σ = 9.5 px siatki 1024) zastępują niskie częstotliwości tekstury Trellisa w tym samym rzucie (`renderTexture`), ważone pokryciem wnętrza teksturą (pełne od połowy pokrycia); wysokie zostają z obrazu. Ton obrazu zgadza się wtedy z teksturą przy brzegu rzutu, a resztka cieniowania znika. Samo L zostawiało szew w odcieniu (Trellis ma skórę bardziej różową), a podmiana tylko L lub z rozmyciem 24 px wypadała słabiej (próby `okl_lowT8`, `lowT24`, `lowT8ab` na agent_f i civilian_f). Brzeg: piksele z alfą < 0.98 mają w barwie tło (szare z BiRefNetu, a po `bake` to, co leżało pod przezroczystymi pikselami), a GUI kryje rzutem od alfy 0.6, więc rozciągały się na ślizgowych bokach w jasne pasma. Biorą barwę wnętrza obok (gauss 2 px siatki) i to samo przesunięcie, które obejmuje cały brzeg. Średnie przesunięcie OKLab: agent_f 0.059, patrolman 0.049, civilian_f 0.043, agentka 0.021. Test (`assets/test/tone.ts`): dysk 2048² z gradientem cieniowania ±0.12 L, szachownicą ±0.04 L o boku 4 px i brzegiem zmieszanym z szarym tłem, tekstura jednolita w innym tonie. Niskie częstotliwości w r < 0.8 R różnią się od tekstury najwyżej o 0.0022 / 0.0011 / 0.0015 (L / a / b; obraz 0.165 / 0.031 / 0.030), szachownica zostaje (0.0400 → 0.0400), brzeg kryjący jest w 0.016 OKLab od tekstury (obraz 0.228). Błędy tekstury przechodzą do obrazu: ciemny pas w dole płaszcza agent_f jest z Trellisa.
 
 ## Stan na 2026-10-11
 
