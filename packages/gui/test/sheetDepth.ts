@@ -9,7 +9,7 @@
 import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
-import { heat } from "../src/palette";
+import { DEPTH_COLOR_TOL, depthColor } from "../src/palette";
 import { Renderer } from "../src/renderer";
 
 Object.assign(globalThis, globals);
@@ -121,18 +121,19 @@ async function shot() {
   buffer.unmap();
   return px;
 }
-/** Wartość heat (niezgodność / 2) piksela renderu trybu depth: najbliższy kierunkiem kolor palety. */
-function heatAt(px: Uint8Array, p: Vec3) {
+/** Niezgodność ze znakiem (w tolerancjach, ±DEPTH_COLOR_TOL) piksela renderu trybu depth: najbliższy kierunkiem kolor palety. */
+function depthAt(px: Uint8Array, p: Vec3) {
   const m = camera.viewProj(1);
   const c = [0, 1, 2, 3].map((r) => m[0]![r]! * p[0] + m[1]![r]! * p[1] + m[2]![r]! * p[2] + m[3]![r]!);
   const [x, y] = [Math.floor(((c[0]! / c[3]! + 1) / 2) * RENDER), Math.floor(((1 - c[1]! / c[3]!) / 2) * RENDER)];
   const rgb = [0, 1, 2].map((k) => px[4 * (y * RENDER + x) + k]!);
   const norm = Math.hypot(...rgb) || 1;
   let [best, at] = [-2, 0];
-  for (let i = 0; i <= 100; i++) {
-    const h = heat(i / 100);
+  for (let i = -100; i <= 100; i++) {
+    const t = (i / 100) * DEPTH_COLOR_TOL;
+    const h = depthColor(t);
     const dot = (h[0] * rgb[0]! + h[1] * rgb[1]! + h[2] * rgb[2]!) / (norm * Math.hypot(...h));
-    if (dot > best) [best, at] = [dot, i / 100];
+    if (dot > best) [best, at] = [dot, t];
   }
   return at;
 }
@@ -162,12 +163,12 @@ for (const res of [64, 96, 128]) {
   // Punkty folii na sferze R + s: w pasie i poza nim (co najmniej 0.06 od pasa), w środku tarczy.
   const at = (x: number, y: number): Vec3 => [x, y, Math.sqrt((R + s) ** 2 - x * x - y * y)];
   const xs = [-0.3, -0.15, 0, 0.15, 0.3];
-  const inside = xs.map((x) => heatAt(px, at(x, BAND_Y)));
-  const outside = [-0.3, -0.15, 0, 0.3].flatMap((y) => xs.map((x) => heatAt(px, at(x, y))));
-  // Odrzucone: niezgodność ≥ 1.5 tolerancji, czyli heat ≥ 0.75.
-  const rejectedIn = inside.filter((t) => t >= 0.75).length;
-  const rejectedOut = outside.filter((t) => t >= 0.5).length;
-  check(rejectedIn === inside.length && rejectedOut === 0 && fit.depthSpread[0] < 0.003, `res ${res} wygięcie ${BEND} i pas bliżej o ${BAND_DEPTH}: w pasie odrzucone ${rejectedIn}/${inside.length}, poza pasem ponad tolerancję ${rejectedOut}/${outside.length} (heat do ${Math.max(...outside).toFixed(2)}), rozrzut ${fit.depthSpread[0].toFixed(4)}`);
+  const inside = xs.map((x) => depthAt(px, at(x, BAND_Y)));
+  const outside = [-0.3, -0.15, 0, 0.3].flatMap((y) => xs.map((x) => depthAt(px, at(x, y))));
+  // Odrzucone: niezgodność ≥ 1.5 tolerancji; pas jest w obrazie bliżej niż cel, więc ze znakiem dodatnia.
+  const rejectedIn = inside.filter((t) => t >= 1.5).length;
+  const rejectedOut = outside.filter((t) => Math.abs(t) >= 1).length;
+  check(rejectedIn === inside.length && rejectedOut === 0 && fit.depthSpread[0] < 0.003, `res ${res} wygięcie ${BEND} i pas bliżej o ${BAND_DEPTH}: w pasie odrzucone ${rejectedIn}/${inside.length}, poza pasem ponad tolerancję ${rejectedOut}/${outside.length} (niezgodność ${Math.min(...outside).toFixed(2)}…${Math.max(...outside).toFixed(2)}, w pasie od ${Math.min(...inside).toFixed(2)}), rozrzut ${fit.depthSpread[0].toFixed(4)}`);
   const scaleErr = Math.max(...fit.scale.map((x, k) => Math.abs(x / a[k]! - 1)));
   const offsetErr = Math.max(...fit.offset.map((x, k) => Math.abs(x - b[k]!)));
   check(scaleErr < 0.03 && offsetErr < 0.01, `res ${res} barwy z głębią: skala [${fmt(fit.scale)}] (błąd ${(100 * scaleErr).toFixed(2)} %), przesunięcie [${fmt(fit.offset)}] (błąd ${offsetErr.toFixed(4)})`);

@@ -1,5 +1,5 @@
 // Widoczność i zwrócenie rzutu z mapy głębi celu z kamery rzutu (`sheetSeen`). Pokrycie czytamy z trybu folii `depth`:
-// piksel, który rzut pokrywa (krycie · pokrycie ≥ 0.5), ma kolor heat zgodnej głębi (niebieski, arkusz bez głębi),
+// piksel, który rzut pokrywa (krycie · pokrycie ≥ 0.5), ma kolor zgodnej głębi (zielony, arkusz bez głębi),
 // a niepokryty szary. W trybie sheet dopasowanie barw przenosi teksturę celu na barwy rzutu, więc tam ich nie odróżnić.
 // 1. Zwrócenie: sfera R z przodu. Na sferze cos zwrócenia w punkcie obrazu o promieniu r to √(1 − (r/R)²), więc
 //    rampa pokrycia (SHEET_COVER_LO…HI) przechodzi przez połowę w r/R = √(1 − c²), c = (LO + HI)/2. Pomiar: promień,
@@ -7,6 +7,7 @@
 //    płaszczyźnie obrazu przez punkt folii (sfera R + s) na tym samym promieniu.
 // 2. Zasłanianie: mała sfera przed dużą. Punkty dużej sfery w kole za małą (w obrazie zasłonięte) nie biorą rzutu,
 //    punkty poza nim biorą; patrzymy z boku (yaw 0.6), skąd te punkty widać.
+// 3. Granica Z: to samo z głębią obrazu, która mówi, którą powierzchnię obraz pokazuje (opis przy przypadku).
 import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
@@ -83,8 +84,8 @@ async function shot(camera: OrbitCamera, triCount: number) {
   return px;
 }
 const pixel = (px: Uint8Array, x: number, y: number) => [px[4 * (y * RENDER + x)]!, px[4 * (y * RENDER + x) + 1]!, px[4 * (y * RENDER + x) + 2]!] as const;
-/** Pokryty: heat przy zgodnej głębi (niebieski). Niepokryty: szary. */
-const isCovered = (px: Uint8Array, x: number, y: number) => { const [r, g, b] = pixel(px, x, y); return b > r + 50 && b > g + 20; };
+/** Pokryty: zgodna głębia (zielony). Niepokryty: szary. */
+const isCovered = (px: Uint8Array, x: number, y: number) => { const [r, g, b] = pixel(px, x, y); return g > r + 50 && g > b + 20; };
 const isBare = (px: Uint8Array, x: number, y: number) => { const [r, g, b] = pixel(px, x, y); return r > 30 && Math.abs(b - r) < 30 && Math.abs(g - r) < 30; };
 /** Piksel renderu punktu świata. */
 function project(camera: OrbitCamera, p: Vec3): [number, number] {
@@ -146,6 +147,42 @@ const check = (ok: boolean, text: string) => {
   const count = (points: Vec3[], test: (x: number, y: number) => boolean) => points.filter((p) => test(...project(camera, p))).length;
   const [bare, covered] = [count(hidden, (x, y) => isBare(px, x, y)), count(visible, (x, y) => isCovered(px, x, y))];
   check(bare === hidden.length && covered === visible.length, `zasłanianie: za małą sferą bez rzutu ${bare}/${hidden.length}, poza nią z rzutem ${covered}/${visible.length}`);
+}
+{
+  // Granica Z: mała sfera tylko w modelu (jak rondo modelu niższe niż na obrazie), mniejsza od kafla głębi obrazu
+  // (32 px). Głębia obrazu to duża sfera, v = 0.5 + z / 2: punkty dużej sfery za małą biorą rzut (zgodne, zielone), a
+  // sama mała sfera nie (obraz dalej, niebieska). Kontrola: głębia obrazu z małą sferą, punkty za nią bez rzutu.
+  const [R, r, front] = [0.5, 0.06, 0.75];
+  const target = mesh(sphere([0, 0, 0], R, 256, 128), sphere([0, 0, front], r, 48, 24, 257 * 129));
+  const s = await load(target, R + 0.05);
+  const camera = new OrbitCamera();
+  [camera.yaw, camera.pitch, camera.distance] = [0.6, 0, 2.5];
+  const depth = (withSmall: boolean) => {
+    const data = new Float32Array(SIZE * SIZE);
+    for (let y = 0; y < SIZE; y++) {
+      for (let x = 0; x < SIZE; x++) {
+        const [u, v] = [(x + 0.5 - SIZE / 2) / SCALE, (SIZE / 2 - y - 0.5) / SCALE];
+        const big = R * R - u * u - v * v;
+        const small = r * r - u * u - v * v;
+        const z = withSmall && small > 0 ? front + Math.sqrt(small) : big > 0 ? Math.sqrt(big) : 0;
+        data[y * SIZE + x] = 0.5 + z / 2;
+      }
+    }
+    return { width: SIZE, height: SIZE, data };
+  };
+  const behind = [0, 0.015, 0.03].flatMap((x) => [-0.015, 0, 0.015].map((y): Vec3 => [x, y, Math.sqrt((R + s) ** 2 - x * x - y * y)]));
+  const small = [0, 0.02].flatMap((x) => [-0.02, 0, 0.02].map((y): Vec3 => [x, y, front + Math.sqrt((r + s) ** 2 - x * x - y * y)]));
+  const isFar = (px: Uint8Array, x: number, y: number) => { const [cr, cg, cb] = pixel(px, x, y); return cb > cr + 50 && cb > cg + 20; };
+  const count = (px: Uint8Array, points: Vec3[], test: (px: Uint8Array, x: number, y: number) => boolean) => points.filter((p) => test(px, ...project(camera, p))).length;
+  const image = solid(SIZE, SIZE, [0, 1, 0], (x, y) => Math.hypot(x + 0.5 - SIZE / 2, y + 0.5 - SIZE / 2) < (R + 0.05) * SCALE);
+  renderer.setSheet({ image, views: [{ ...view, depth: 1 }], depth: depth(false) });
+  let px = await shot(camera, target.indices.length / 3);
+  const [through, far] = [count(px, behind, isCovered), count(px, small, isFar)];
+  check(through === behind.length && far === small.length, `granica Z, obraz bez małej sfery: za nią z rzutem ${through}/${behind.length}, sama mała sfera obraz dalej ${far}/${small.length}`);
+  renderer.setSheet({ image, views: [{ ...view, depth: 1 }], depth: depth(true) });
+  px = await shot(camera, target.indices.length / 3);
+  const [bare, seen] = [count(px, behind, isBare), count(px, small, isCovered)];
+  check(bare === behind.length && seen === small.length, `granica Z, obraz z małą sferą: za nią bez rzutu ${bare}/${behind.length}, mała sfera z rzutem ${seen}/${small.length}`);
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);

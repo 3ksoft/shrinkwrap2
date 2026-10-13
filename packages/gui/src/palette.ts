@@ -23,6 +23,22 @@ export const COVER_LOW: Rgb = [0.2, 0.45, 0.95];
 export const COVER_ONE: Rgb = [0.62, 0.64, 0.68];
 export const COVER_HIGH: Rgb = [0.95, 0.25, 0.2];
 
+/**
+ * Niezgodność głębi rzutu ze znakiem w tolerancjach, pełny kolor od DEPTH_COLOR_TOL: obraz bliżej niż widoczna powierzchnia
+ * celu czerwony (pasmo włosów przed czołem), dalej niebieski (model ma coś przed obrazem, np. niższe rondo), zgodne zielone,
+ * żeby nie myliło się z szarym „bez rzutu”.
+ */
+export const DEPTH_NEAR: Rgb = [0.95, 0.25, 0.2];
+export const DEPTH_FAR: Rgb = [0.2, 0.45, 0.95];
+export const DEPTH_MATCH: Rgb = [0.35, 0.8, 0.45];
+export const DEPTH_COLOR_TOL = 2;
+
+export function depthColor(signed: number): Rgb {
+  const t = Math.min(Math.max(signed / DEPTH_COLOR_TOL, -1), 1);
+  const [end, s] = t < 0 ? [DEPTH_FAR, -t] : [DEPTH_NEAR, t];
+  return DEPTH_MATCH.map((x, k) => x + (end[k]! - x) * s) as Rgb;
+}
+
 /** Kolor pokrycia (pole celu / pole trójkąta folii); 0 jak najmniejsze. */
 export function coverColor(ratio: number): Rgb {
   const t = ratio > 0 ? Math.min(Math.max(Math.log2(ratio) / COVER_HIST_LOG2, -1), 1) : -1;
@@ -68,6 +84,11 @@ fn checkColor(flags: u32) -> vec3f {
     if ((flags & 1u) != 0u) { c = ${vec(INTERSECTION)}; }
     if ((flags & 4u) != 0u) { c = ${vec(FLIPPED)}; }
     return c;
+}
+
+fn depthColor(signed: f32) -> vec3f {
+    let t = clamp(signed / ${DEPTH_COLOR_TOL.toFixed(1)}, -1.0, 1.0);
+    return select(mix(${vec(DEPTH_MATCH)}, ${vec(DEPTH_NEAR)}, t), mix(${vec(DEPTH_MATCH)}, ${vec(DEPTH_FAR)}, -t), t < 0.0);
 }
 
 fn coverColor(ratio: f32) -> vec3f {

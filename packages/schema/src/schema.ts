@@ -225,6 +225,7 @@ export const $ = scope({
     scale: "vec3f",
     offset: "vec3f",
     depthSpread: "vec3f",
+    depthSlope: "vec3f",
   },
 
   RenderCamera: {

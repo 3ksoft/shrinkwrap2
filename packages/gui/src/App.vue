@@ -77,7 +77,7 @@ watch(flipOn, (value) => {
   void rebuildFoil();
 });
 /** Tolerancja płaskości scalania w h. */
-const TOLERANCES = [0.25, 0.5, 1, 2, 4, 8, 16];
+const TOLERANCES = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
 const tolerance = ref(ADAPT_TOLERANCE);
 watch(tolerance, (value) => {
   sw?.setAdaptTolerance(value);
@@ -114,7 +114,8 @@ const sheetLarge = ref(false);
 const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
 const foil = ref<FoilStats | null>(null);
 const analysis = ref<TargetAnalysis | null>(null);
-const threshold = ref(0);
+/** Próg widoczności: dolny 1 % skali (v ≤ 0.01) to zakryte, które wypełnia błotko. */
+const threshold = ref(0.01);
 watch(threshold, (value) => {
   sw?.setVisibilityThreshold(value);
   void rebuildFoil();
@@ -376,6 +377,7 @@ onMounted(async () => {
     sw.setSimplify(simplifyOn.value);
     sw.setFlip(flipOn.value);
     sw.setAdaptTolerance(tolerance.value);
+    sw.setVisibilityThreshold(threshold.value);
     renderer = await Renderer.create(sw, canvas.value!);
     attachPointer(canvas.value!);
     frame = requestAnimationFrame(loop);
