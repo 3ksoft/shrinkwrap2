@@ -4,12 +4,6 @@
 const COARSE: i32 = 4;
 /**
  * Najdłuższy odcinek linii rzeźbienia przez komórki niedozwolone, który jeszcze liczy się jako otwór na wylot (komórki
- * kratki pełnej): otwór przez cienką ściankę albo płytę tak, szczelina przez bryłę nie (autobus: ujęcie izometryczne
- * wchodziło skosem w szparę drzwi i wychodziło pod spodem).
- */
-const COARSE_THROUGH: u32 = 8u;
-/**
- * Najdłuższy odcinek linii rzeźbienia przez komórki niedozwolone, który jeszcze liczy się jako otwór na wylot (komórki
  * kratki pełnej): otwór przez cienką ściankę albo płytę tak, przejście przez wnętrze bryły nie (pusty autobus: linia
  * rzutu z boku wchodziła szparą drzwi, szła przez wnętrze i wychodziła drzwiami po drugiej stronie).
  */
