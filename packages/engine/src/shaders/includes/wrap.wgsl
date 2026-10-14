@@ -6,7 +6,7 @@
  * odległość od celu (`nearestOnTarget`) przycięta do [offset, `wrapVerts.bound`]: folia nie wchodzi bliżej celu niż
  * offset i nie odchodzi dalej, niż leżała na początku (nie wychodzi z rowków, które błotko wypełniło), chyba że
  * `lift`: wtedy górna granica rośnie do nowej odległości. Dalej od celu niż zasięg kubełków odległość jest nieznana
- * i nic się nie przycina.
+ * i nic się nie przycina. Wierzchołek bliżej ściany odcięcia niż celu idzie na ścianę (`cutGap`).
  */
 fn wrapContact(i: u32, src: vec3f, to: vec3f, lift: bool) -> vec3f {
     let offset = params.pullOffset * params.h;
@@ -16,6 +16,12 @@ fn wrapContact(i: u32, src: vec3f, to: vec3f, lift: bool) -> vec3f {
     let step = length(to - src);
     if (step > room) { p = src + (to - src) * (room / step); }
     let near = nearestOnTarget(p);
+    // Bliżej ściany odcięcia niż celu: wierzchołek zaślepki leży na ścianie, a cel za przekrojem go nie odpycha.
+    let far = select(near.w, TARGET_REACH * params.h, near.w < 0.0);
+    if (cutGap(p) < far) {
+        wrapVerts[i].dist = far;
+        return toCutWall(p);
+    }
     if (near.w < 0.0) {
         wrapVerts[i].dist = TARGET_REACH * params.h;
         return p;

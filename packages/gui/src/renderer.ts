@@ -17,7 +17,7 @@
 import { Sandblaster } from "@sandblaster/core";
 import { LIMITS, SKIN_FLOOR, VIS_HIST_MAX } from "@shrinkwrap/engine";
 import { $ } from "@shrinkwrap/schema";
-import type { ShrinkwrapEngine } from "./engine";
+import type { CutPlane, ShrinkwrapEngine } from "./engine";
 import type { OrbitCamera } from "./camera";
 import { PALETTE_WGSL } from "./palette";
 import { DISABLED, SHEET_VIEWS, type SheetViewRecord } from "./sheet";
@@ -1077,6 +1077,24 @@ var alpha = 1.0;
 ${SHEET_COLOR}
 out.color = vec4f(base, 1.0);`;
 
+/** Połowa boku podglądu płaszczyzny odcięcia: model leży w [-1, 1]³. */
+const PREVIEW_EXTENT = 1.05;
+/** Podgląd płaszczyzny odcięcia (`RenderCamera.previewNormal`, osiowa): kwadrat w płaszczyźnie, ramka i wypełnienie. */
+const PREVIEW_VERTEX = /* wgsl */ `
+let corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+let c = corners[vertexIndex] * ${PREVIEW_EXTENT};
+let n = camera.previewNormal;
+let u = select(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), abs(n.x) > 0.5);
+let v = cross(n, u);
+let world = n * camera.previewOffset + u * c.x + v * c.y;
+let viewProj = mat4x4f(camera.viewProj[0], camera.viewProj[1], camera.viewProj[2], camera.viewProj[3]);
+out.position = select(vec4f(2.0, 2.0, 2.0, 1.0), viewProj * vec4f(world, 1.0), dot(n, n) > 0.0);
+out.uv = c;`;
+const PREVIEW_FRAGMENT = /* wgsl */ `
+let edge = ${PREVIEW_EXTENT} - max(abs(uv.x), abs(uv.y));
+let frame = 1.0 - smoothstep(0.0, 2.0 * fwidth(edge), edge);
+out.color = vec4f(1.0, 0.55, 0.1, 0.15 + 0.7 * frame);`;
+
 const FOIL_FRAGMENT = /* wgsl */ `
 let normal = normalize(cross(dpdx(world), dpdy(world)));
 let toEye = normalize(camera.eye - world);
@@ -1166,6 +1184,8 @@ export class Renderer {
   private colorSource: number = COLOR.gray;
   /** Mapy celu z kamer wzdłuż osi (`targetProjected`) trzeba narysować po wgraniu tekstury celu. */
   private targetViewsDirty = false;
+  /** Płaszczyzna odcięcia ustawiona w panelu, a jeszcze nie zbudowana; null bez podglądu. */
+  private preview: CutPlane | null = null;
 
   private constructor(
     private readonly device: GPUDevice,
@@ -1210,6 +1230,7 @@ export class Renderer {
       verts: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       indices: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
     },
+    private readonly previewProgram: ReturnType<Sandblaster<typeof $.t>["render"]>,
   ) {}
 
   /** Bez canvasu renderer rysuje tylko przez `render()` do podanej tekstury (testy). */
@@ -1652,6 +1673,16 @@ export class Renderer {
       depthStencil: { format: "depth24plus", depthWriteEnabled: true, depthCompare: "less" },
     });
 
+    const previewVaryings = engine.type({ position: "builtin_position", uv: "location4_vec2f" });
+    const previewProgram = engine.render({
+      label: "cutPreview",
+      resources: { camera: { resource: camera, buffer: { type: "uniform" } } },
+      vertex: { params: engine.type({ vertexIndex: "vertex_index" }), returns: previewVaryings, code: PREVIEW_VERTEX },
+      fragment: { params: previewVaryings, returns: engine.type({ color: "location0_vec4f" }), code: PREVIEW_FRAGMENT, targets: [{ blend }] },
+      primitive: { topology: "triangle-list" },
+      depthStencil: { format: "depth24plus", depthWriteEnabled: false, depthCompare: "less" },
+    });
+
     const report = await engine.compile({ device, ...(canvasFormat ? { canvasFormat } : {}) });
     if (report.status !== "ok") {
       const failure = report.programs.find((entry) => entry.status === "failed");
@@ -1660,7 +1691,7 @@ export class Renderer {
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
     const baking = { program: bake, verts: bakeVerts, indices: bakeIndices };
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking);
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking, previewProgram);
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1671,6 +1702,11 @@ export class Renderer {
     const staging = new DataView(new ArrayBuffer(stride * SHEET_VIEWS));
     records.forEach((record, k) => views.encodeInto(record, staging, k * stride));
     this.device.queue.writeBuffer(views.gpu, 0, staging.buffer);
+  }
+
+  /** Podgląd płaszczyzny odcięcia z panelu; null chowa. */
+  setCutPreview(plane: CutPlane | null): void {
+    this.preview = plane;
   }
 
   /** Folia się zmieniła: mapy głębokości rzutów arkusza trzeba przeliczyć. */
@@ -1745,7 +1781,7 @@ export class Renderer {
     this.device.queue.writeBuffer(this.baking.verts.gpu, 0, verts);
     this.device.queue.writeBuffer(this.baking.indices.gpu, 0, mesh.indices);
     const source = this.sheetLoaded ? FOIL.sheet : this.colorSource === COLOR.texture ? FOIL.model : FOIL.solid;
-    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil });
+    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil, previewNormal: [0, 0, 0], previewOffset: 0 });
     const { width, height } = mesh;
     const target = this.device.createTexture({ size: [width, height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     const row = Math.ceil((4 * width) / 256) * 256;
@@ -1836,6 +1872,8 @@ export class Renderer {
       foilSource,
       appearance: this.colorSource,
       activeObject: OBJECT[view.active],
+      previewNormal: this.preview?.normal ?? [0, 0, 0],
+      previewOffset: this.preview?.offset ?? 0,
     });
     const visible = { target: view.target !== "hidden" && triCount > 0, foil: view.foil !== "hidden" };
     const drawObject = (pass: { setPipeline(program: unknown): void; draw(count: number): void; drawIndirect(buffer: GPUBuffer, offset: number): void }, name: ObjectName, program: unknown) => {
@@ -1923,6 +1961,10 @@ export class Renderer {
         (pass) => {
           if (visible.target) drawObject(pass, "target", this.program);
           if (visible.foil) drawObject(pass, "foil", view.foil === "check" || view.foil === "cover" ? this.foil.check : this.foil.program);
+          if (this.preview) {
+            pass.setPipeline(this.previewProgram);
+            pass.draw(6);
+          }
         },
       );
       // Pick tylko na żądanie i tylko dla aktywnego obiektu: przy aktywnym celu klik przechodzi przez

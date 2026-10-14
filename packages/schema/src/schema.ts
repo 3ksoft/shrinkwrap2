@@ -54,6 +54,8 @@ export const $ = scope({
     adaptTolerance: "f32",
     pullOffset: "f32",
     carveDepth: "f32",
+    cutNormal: "vec3f",
+    cutOffset: "f32",
   },
 
   Counts: {
@@ -237,6 +239,8 @@ export const $ = scope({
     foilSource: "u32",
     appearance: "u32",
     activeObject: "u32",
+    previewNormal: "vec3f",
+    previewOffset: "f32",
   },
 });
 

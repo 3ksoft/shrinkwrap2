@@ -92,6 +92,11 @@ export interface FoilStats {
   cover: number[];
 }
 
+/** Płaszczyzna odcięcia: oś, strona odcięta (znak normalnej) i położenie w układzie modelu. */
+export type Cut = { axis: 0 | 1 | 2; sign: 1 | -1; at: number };
+/** Płaszczyzna jak w `cutCell`: odcięte n · x > offset. */
+export type CutPlane = { normal: [number, number, number]; offset: number };
+
 type ParamsRecord = {
   gravity: [number, number, number];
   dt: number;
@@ -109,6 +114,8 @@ type ParamsRecord = {
   adaptTolerance: number;
   pullOffset: number;
   carveDepth: number;
+  cutNormal: [number, number, number];
+  cutOffset: number;
 };
 
 export async function createEngine() {
@@ -173,6 +180,8 @@ export async function createEngine() {
     adaptTolerance: ADAPT_TOLERANCE,
     pullOffset: PULL_OFFSET,
     carveDepth: CARVE_DEPTH,
+    cutNormal: [0, 0, 0],
+    cutOffset: 0,
   };
   const writeParams = () => resources.params.write(params);
   writeParams();
@@ -198,11 +207,27 @@ export async function createEngine() {
   let narrowLines = false;
   /** Powietrze błotka: flood z brzegu kratki dowolną drogą albo linie na wylot w kierunkach `CARVE_LINES`. */
   let mudMode: "flood" | "views" = "flood";
+  /** Płaszczyzna odcięcia od następnego `buildFoil`; null wyłącza. */
+  let cut: Cut | null = null;
+  /** Lustro folii względem płaszczyzny odcięcia po dociągnięciu do niej. */
+  let mirror = false;
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
-  const setGrid = (res: number) => {
+  const gridFor = (res: number) => {
     const h = (2 + 2 * SKIN) / (res - 8);
-    const origin = -1 - SKIN - 4 * h;
-    Object.assign(params, { origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h });
+    return { h, origin: -1 - SKIN - 4 * h };
+  };
+  /** Płaszczyzna odcięcia przy kratce `res`: położenie przyciągnięte do ściany voxela, tam leży zaślepka. */
+  const cutPlane = (res: number): CutPlane | null => {
+    if (!cut) return null;
+    const { h, origin } = gridFor(res);
+    const at = origin + Math.round((cut.at - origin) / h) * h;
+    const normal: [number, number, number] = [0, 0, 0];
+    normal[cut.axis] = cut.sign;
+    return { normal, offset: cut.sign * at };
+  };
+  const setGrid = (res: number, plane: CutPlane | null) => {
+    const { h, origin } = gridFor(res);
+    Object.assign(params, { origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h, cutNormal: plane?.normal ?? [0, 0, 0], cutOffset: plane?.offset ?? 0 });
     writeParams();
     return h;
   };
@@ -234,7 +259,8 @@ export async function createEngine() {
      * wczytaniu modelu w ANALYSIS_RES. Folia w dowolnej rozdzielczości czyta już gotowe wyniki.
      */
     async analyzeTarget(): Promise<TargetAnalysis> {
-      const h = setGrid(ANALYSIS_RES);
+      // Widoczność i symetria zależą tylko od celu: bez płaszczyzny odcięcia.
+      const h = setGrid(ANALYSIS_RES, null);
       const cells = Math.ceil(ANALYSIS_RES / CELL_GROUP);
       const grid = { workgroups: [cells, cells, cells] } as const;
       const triangles = { workgroups: wideWorkgroups(params.targetTriCount) };
@@ -272,7 +298,8 @@ export async function createEngine() {
      * Błotko wokół celu i siatka folii z niego (Surface Nets), razem z jej polem i objętością.
      */
     async buildFoil(res: number): Promise<FoilStats> {
-      const h = setGrid(res);
+      const plane = cutPlane(res);
+      const h = setGrid(res, plane);
       const cells = Math.ceil(res / CELL_GROUP);
       const lines = Math.ceil(res / LINE_GROUP);
       const grid = { workgroups: [cells, cells, cells] } as const;
@@ -284,6 +311,7 @@ export async function createEngine() {
             // Linie na wylot liczą się raz; kolejne przebiegi naprawy tylko zabierają powietrze nowym ścianom (`dropAir`).
             if (mudMode === "views" && repair > 0) {
               pass.run(programs.dropAir, grid);
+              pass.run(programs.cutAir, grid);
               continue;
             }
             pass.run(programs.seedAir, grid);
@@ -304,6 +332,8 @@ export async function createEngine() {
               }
               // Poszerzenie po otwarciu wolnej przestrzeni (`wide` w carve.wgsl); runda w carvePass.view.
               for (let round = 0; round < CARVE_WIDTH; round++) pass.run(programs.widenAir, grid, { dynamicOffsets: { carvePass: round * UNIFORM_STRIDE } });
+              // Płaszczyzna odcięcia po każdej odbudowie powietrza: naprawa czyta `air`.
+              pass.run(programs.cutAir, grid);
               continue;
             }
             for (let round = 0; round < FLOOD_ROUNDS; round++) {
@@ -311,6 +341,7 @@ export async function createEngine() {
                 pass.run(programs.floodAxis, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
               }
             }
+            pass.run(programs.cutAir, grid);
           }
       };
       sw.engine.submit((encoder) => {
@@ -488,6 +519,35 @@ export async function createEngine() {
             }
             pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
           }
+          // Dociągnięcie do płaszczyzny odcięcia: wierzchołki widoczne z niej bliżej niż CUT_REACH idą na nią (mapa głębi zaślepki).
+          // Przed naprawą, która poprawia zagięcia przy przekroju.
+          if (plane) {
+            pass.run(programs.clearCutDepth, { workgroups: wideWorkgroups(res * res) });
+            pass.run(programs.splatCutDepth, { indirectBuffer: resources.triDispatch });
+            pass.run(programs.pullToCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            // Lustro: zaślepka wylatuje, reszta dostaje odbitą kopię zszytą na szwie, potem kompaktowanie i CSR; naprawa,
+            // pomiary i rzut arkusza idą już na pełnej siatce.
+            if (mirror) {
+              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.markSeam, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+              pass.run(programs.mirrorVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.mirrorEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.mirrorKeep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.mirrorTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+              pass.run(programs.startMirror, { items: 1 });
+              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.finishMirror, { items: 1 });
+              pass.run(programs.prepareDispatch, { items: 1 });
+              adjacency();
+            }
+          }
           // Naprawa: kontrola folii, potem kolaps krawędzi trójkątów przecinających się, igieł i odwróconych (lokalna
           // decymacja), z kompaktowaniem i nowym CSR.
           if (repairRounds > 0) {
@@ -521,6 +581,8 @@ export async function createEngine() {
           }
         });
         encoder.compute({ label: "measureFoil" }, (pass) => {
+          // Wierzchołki zepchnięte za ścianę odcięcia wracają na nią; z lustrem druga połowa leży za ścianą.
+          if (!(plane && mirror)) pass.run(programs.clampCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
           pass.run(programs.measureMesh, { indirectBuffer: resources.triDispatch });
           pass.run(programs.finalizeMesh, { workgroups: [1, 1, 1] });
           // Od strony celu: pole odległości od folii w pasie i najgorsza próbka każdego trójkąta celu.
@@ -595,6 +657,19 @@ export async function createEngine() {
         indices: Uint32Array.from(tris.flatMap((t) => [t.a, t.b, t.c])),
       };
     },
+
+    /** Płaszczyzna odcięcia (obszar za nią staje się powietrzem) od następnego `buildFoil`; null wyłącza. */
+    setCut(value: Cut | null): void {
+      cut = value;
+    },
+
+    /** Lustro folii względem płaszczyzny odcięcia od następnego `buildFoil` (przy aktywnym odcięciu). */
+    setMirror(value: boolean): void {
+      mirror = value;
+    },
+
+    /** Płaszczyzna, którą zbuduje `buildFoil(res)`, do podglądu. */
+    cutPlane,
 
     /** Sposób budowy powietrza błotka od następnego `buildFoil`. */
     setMud(value: "flood" | "views"): void {

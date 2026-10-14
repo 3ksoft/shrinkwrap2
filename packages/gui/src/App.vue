@@ -38,81 +38,68 @@ const PULLS = [0.5, 0.25, 0.1, 0.05];
 const pullOffset = ref<number | null>(0.1);
 watch(pullOffset, (value) => {
   sw?.setPull(value);
-  void rebuildFoil();
 });
 /** Dociąganie owijaniem (ssanie, naciąg, kontakt) zamiast krokiem do najbliższego punktu celu. */
 const wrapOn = ref(true);
 watch(wrapOn, (value) => {
   sw?.setWrap(value);
-  void rebuildFoil();
 });
 /** Relaksacja styczna po dociągnięciu. */
 const relaxOn = ref(true);
 watch(relaxOn, (value) => {
   sw?.setRelax(value);
-  void rebuildFoil();
 });
 /** Kolaps krótkich krawędzi zaraz po Surface Nets. */
 const collapseOn = ref(true);
 watch(collapseOn, (value) => {
   sw?.setCollapse(value);
-  void rebuildFoil();
 });
 /** Rundy naprawy przecięć, igieł i odwróconych kolapsem krawędzi na końcu budowy; 0 wyłącza. */
 const REPAIRS = [0, 1, 2, 3, 4, 6, 8];
 const repairRounds = ref(REPAIR_ROUNDS);
 watch(repairRounds, (value) => {
   sw?.setRepair(value);
-  void rebuildFoil();
 });
 /** Upraszczanie QEM po ułożeniu folii. */
 const simplifyOn = ref(true);
 watch(simplifyOn, (value) => {
   sw?.setSimplify(value);
-  void rebuildFoil();
 });
 /** Flipy krawędzi spłaszczonych trójkątów po relaksacji. */
 const flipOn = ref(true);
 watch(flipOn, (value) => {
   sw?.setFlip(value);
-  void rebuildFoil();
 });
 /** Tolerancja płaskości scalania w h. */
 const TOLERANCES = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
 const tolerance = ref(ADAPT_TOLERANCE);
 watch(tolerance, (value) => {
   sw?.setAdaptTolerance(value);
-  void rebuildFoil();
 });
 /** Błotko: flood z brzegu kratki albo rzeźbienie liniami prostymi z rzutów (tylko na wylot). */
 const mudKind = ref<"flood" | "views">("views");
 watch(mudKind, (kind) => {
   sw?.setMud(kind);
-  void rebuildFoil();
 });
 /** Płytkie kopanie przy rzeźbieniu liniami: tyle h błotka linia trafiająca w model wycina od powietrza na wylot. */
 const DIGS = [0, 1, 2, 4, 8, 16];
 const carveDepth = ref(CARVE_DEPTH);
 watch(carveDepth, (value) => {
   sw?.setCarveDepth(value);
-  void rebuildFoil();
 });
 /** Linie na wylot także przez wąskie szczeliny węższe od korytarza (szpary między palcami). */
 const narrowOn = ref(false);
 watch(narrowOn, (value) => {
   sw?.setNarrow(value);
-  void rebuildFoil();
 });
 /** Rundy wygładzania powietrza po rzeźbieniu liniami (sterczące komórki błotka, ślepe dołki). */
 const SMOOTHS = [0, 1, 2, 4];
 const smoothRounds = ref(CARVE_SMOOTH);
 watch(smoothRounds, (value) => {
   sw?.setSmooth(value);
-  void rebuildFoil();
 });
 watch(meshKind, (kind) => {
   sw?.setAdaptive(kind === "adaptive");
-  void rebuildFoil();
 });
 const ui = createUi();
 const sheetAvailable = ref(false);
@@ -128,7 +115,28 @@ const analysis = ref<TargetAnalysis | null>(null);
 const threshold = ref(0);
 watch(threshold, (value) => {
   sw?.setVisibilityThreshold(value);
-  void rebuildFoil();
+});
+/** Płaszczyzna odcięcia: strona odcięta (oś i znak normalnej) i położenie w układzie modelu [-1, 1]. */
+const CUTS = { off: null, "−x": [0, -1], "+x": [0, 1], "−y": [1, -1], "+y": [1, 1], "−z": [2, -1], "+z": [2, 1] } as const;
+const cutSide = ref<keyof typeof CUTS>("off");
+const cutAt = ref(0);
+/** Lustro folii względem płaszczyzny odcięcia: druga połowa odbita z dociągniętej, rzut arkusza na całości. */
+const mirrorOn = ref(false);
+watch(mirrorOn, (value) => sw?.setMirror(value));
+/** Ustawienia budowy: folia jest nieaktualna, gdy różnią się od tych, z którymi ją zbudowano. */
+const settingsKey = computed(() =>
+  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value]),
+);
+const cutKey = computed(() => JSON.stringify([res.value, cutSide.value, cutAt.value]));
+const builtKey = ref("");
+const builtCutKey = ref("");
+const building = ref(false);
+const stale = computed(() => settingsKey.value !== builtKey.value);
+// Płaszczyzna idzie do silnika od razu, a do renderera jako podgląd, dopóki nie jest zbudowana (zbudowaną widać po ukrytej zaślepce).
+watch([cutSide, cutAt, res, builtCutKey], () => {
+  const side = CUTS[cutSide.value];
+  sw?.setCut(side ? { axis: side[0], sign: side[1], at: cutAt.value } : null);
+  renderer?.setCutPreview(side && cutKey.value !== builtCutKey.value ? (sw?.cutPlane(res.value) ?? null) : null);
 });
 const foilIssues = computed(() => {
   const f = foil.value;
@@ -147,7 +155,7 @@ const foilIssues = computed(() => {
 let sw: ShrinkwrapEngine | null = null;
 let renderer: Renderer | null = null;
 const camera = new OrbitCamera();
-const actions = createActions(ui, { select: (ids) => sw?.select(ids), resetCamera: () => camera.reset() });
+const actions = createActions(ui, { select: (ids) => sw?.select(ids), resetCamera: () => camera.reset(), build: () => void rebuildFoil() });
 const run = (id: string) => actions.find((a) => a.id === id)?.run();
 let triCount = 0;
 let frame = 0;
@@ -214,32 +222,27 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
   }
 }
 
-// Suwak progu przebudowuje folię przy każdym ruchu: budowa w toku kończy się, a potem idzie jedna
-// z najnowszymi parametrami, zamiast kolejki wszystkich pośrednich.
-let building = false;
-let pending = false;
+// Budowa trwa sekundy i zajmuje GPU, więc idzie tylko po wczytaniu modelu i na żądanie (przycisk build, klawisz b), z
+// ustawieniami z chwili kliknięcia.
 async function rebuildFoil() {
-  if (!sw || triCount === 0) return;
-  if (building) {
-    pending = true;
-    return;
-  }
-  building = true;
+  if (!sw || triCount === 0 || building.value) return;
+  building.value = true;
+  const key = settingsKey.value;
+  const cut = cutKey.value;
   try {
-    do {
-      pending = false;
-      foil.value = await sw.buildFoil(res.value);
-      renderer?.foilChanged();
-      // Nowa folia ma nowe id wierzchołków: stare zaznaczenie nic nie znaczy.
-      if (ui.view.active === "foil") {
-        ui.selection = [0, 0, 0];
-        sw.select(ui.selection);
-      }
-    } while (pending);
+    foil.value = await sw.buildFoil(res.value);
+    builtKey.value = key;
+    builtCutKey.value = cut;
+    renderer?.foilChanged();
+    // Nowa folia ma nowe id wierzchołków: stare zaznaczenie nic nie znaczy.
+    if (ui.view.active === "foil") {
+      ui.selection = [0, 0, 0];
+      sw.select(ui.selection);
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   } finally {
-    building = false;
+    building.value = false;
   }
 }
 
@@ -389,6 +392,9 @@ onMounted(async () => {
     sw.setFlip(flipOn.value);
     sw.setAdaptTolerance(tolerance.value);
     sw.setVisibilityThreshold(threshold.value);
+    const side = CUTS[cutSide.value];
+    sw.setCut(side ? { axis: side[0], sign: side[1], at: cutAt.value } : null);
+    sw.setMirror(mirrorOn.value);
     renderer = await Renderer.create(sw, canvas.value!);
     attachPointer(canvas.value!);
     frame = requestAnimationFrame(loop);
@@ -463,9 +469,12 @@ onUnmounted(() => {
   </div>
   <div class="panel settings">
     <div class="title">foil build</div>
+    <button class="build" :class="{ active: stale }" :disabled="building || !stale" title="build the foil with these settings (b)" @click="rebuildFoil">
+      {{ building ? "building…" : stale ? "build" : "built" }}
+    </button>
     <label>
       res
-      <select v-model.number="res" @change="rebuildFoil">
+      <select v-model.number="res">
         <option v-for="r in RESOLUTIONS" :key="r" :value="r">{{ r }}</option>
       </select>
     </label>
@@ -537,6 +546,20 @@ onUnmounted(() => {
       <select v-model.number="tolerance">
         <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
       </select>
+    </label>
+    <label title="cut plane: everything on this side of it is removed after the mud is built, so the foil closes with a cap there; snapped to a voxel wall">
+      cut
+      <select v-model="cutSide">
+        <option v-for="(_, side) in CUTS" :key="side" :value="side">{{ side }}</option>
+      </select>
+    </label>
+    <label v-if="cutSide !== 'off'" title="position of the cut plane along its axis, model space [-1, 1]">
+      <input v-model.number="cutAt" class="cut-at" type="range" min="-1" max="1" step="0.005" />
+      {{ cutAt.toFixed(3) }}
+    </label>
+    <label v-if="cutSide !== 'off'" title="mirror the kept half across the cut plane right after pulling it onto the plane; repair, measurements and the sheet run on the whole foil">
+      mirror
+      <input v-model="mirrorOn" type="checkbox" />
     </label>
     <template v-if="sheetPreview">
       <div class="title" title="image projected onto the foil in the sheet display; click to enlarge">sheet</div>
@@ -666,6 +689,16 @@ svg circle.dot {
 .settings label {
   justify-content: space-between;
   gap: 12px;
+}
+.settings .build {
+  margin-bottom: 4px;
+}
+.settings .build:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+.cut-at {
+  width: 110px;
 }
 /* Podgląd obrazu rzutu: przezroczystość na szachownicy, klik powiększa. */
 .sheet-preview {

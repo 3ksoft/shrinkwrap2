@@ -196,6 +196,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   const targetBinCount = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.targetBinCount, count: TARGET_BINS });
   const targetBinStart = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.targetBinStart, count: TARGET_BINS + 1 });
   const targetBinTris = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.targetBinTris, count: TARGET_BIN_ENTRIES });
+  const cutDepth = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.cutDepth, count: LIMITS.MAX_GRID_RES ** 2 });
   const contactStats = engine.buffer(engine.type("ContactStats"), { label: BUFFER_LABELS.contactStats, readback: true });
 
   const read = (resource: BufferResource<any>): BufferResourceUse => ({
@@ -289,6 +290,47 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     smoothAir: program("smoothAir", { params: uniform(params), dist, skin: read(skin), air: read(air), airNext }, { size: cell, includes: ["grid", "carve"] }),
     commitAir: program("commitAir", { params: uniform(params), airNext: read(airNext), air }, { size: cell, includes: ["grid"] }),
     dropAir: program("dropAir", { params: uniform(params), dist, skin: read(skin), air }, { size: cell, includes: ["grid"] }),
+    cutAir: program("cutAir", { params: uniform(params), air }, { size: cell, includes: ["grid"] }),
+    clampCut: program("clampCut", { params: uniform(params), counts, verts }, { params: wideParams, includes: ["grid"] }),
+    clearCutDepth: program("clearCutDepth", { params: uniform(params), cutDepth }, { params: wideParams, includes: ["grid"] }),
+    splatCutDepth: program("splatCutDepth", { params: uniform(params), counts, verts: read(verts), tris: read(tris), cutDepth }, { includes: ["grid", "cutDepth"] }),
+    pullToCut: program("pullToCut", { params: uniform(params), counts, verts, cutDepth }, { params: wideParams, includes: ["grid", "cutDepth"] }),
+    markSeam: program("markSeam", { params: uniform(params), counts, verts: read(verts), edges: read(edges), tris: read(tris), seam: vertClaim }, {
+      params: wideParams,
+      includes: ["grid", "dead", "mirror"],
+    }),
+    mirrorVerts: program("mirrorVerts", { params: uniform(params), counts, verts, edges: read(edges), tris: read(tris), seam: vertClaim }, {
+      params: wideParams,
+      includes: ["grid", "dead", "mirror"],
+    }),
+    mirrorEdges: program("mirrorEdges", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      edges,
+      tris: read(tris),
+      edgeTriCount,
+      edgeTris: read(edgeTris),
+      seam: vertClaim,
+    }, { params: wideParams, includes: ["grid", "dead", "mirror"] }),
+    mirrorTris: program("mirrorTris", { params: uniform(params), counts, verts: read(verts), edges: read(edges), tris, seam: vertClaim }, {
+      params: wideParams,
+      includes: ["grid", "dead", "mirror"],
+    }),
+    mirrorKeep: program("mirrorKeep", {
+      params: uniform(params),
+      counts,
+      verts,
+      edges: read(edges),
+      tris: read(tris),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      seam: vertClaim,
+    }, { params: wideParams, includes: ["grid", "dead", "mirror"] }),
+    startMirror: program("startMirror", { params: uniform(params), counts, verts: read(verts), edges: read(edges), tris: read(tris), meshStats, seam: vertClaim }, {
+      includes: ["grid", "dead", "mirror"],
+    }),
+    finishMirror: program("finishMirror", { counts, compactCounts: read(compactCounts) }),
     markWide: program("markWide", { params: uniform(params), dist, skin: read(skin), wideMask }, { size: cell, includes: ["grid", "carve"] }),
     carveView: program("carveView", {
       params: uniform(params),
@@ -1024,6 +1066,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       targetBinStart,
       targetBinTris,
       contactStats,
+      cutDepth,
     },
     programs,
   } as const;

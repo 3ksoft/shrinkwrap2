@@ -20,4 +20,5 @@
   let l = length(n0) * length(n1);
   if (l < 1e-30 || dot(n0, n1) >= FIN_FOLD * l) { return; }
   let e = edges[k];
-  if (targetDistance(0.5 * (verts[e.a].pos + verts[e.b].pos)) >= FIN_DISTANCE * params.h) { edgeFlip[k] = 1u; }
+  // Odbita połowa folii (lustro) mierzy odległość od celu w odbiciu (`keepSide`).
+  if (targetDistance(keepSide(0.5 * (verts[e.a].pos + verts[e.b].pos))) >= FIN_DISTANCE * params.h) { edgeFlip[k] = 1u; }

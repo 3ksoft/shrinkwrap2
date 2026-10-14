@@ -10,6 +10,9 @@
   pullDir[id] = vec4f(0.0);
   let v = verts[id].pos;
   if (onWall(v)) { return; }
+  // Wierzchołek bliżej ściany odcięcia niż celu należy do zaślepki: nie idzie do celu, `clampCut` stawia go na ścianie.
+  let near = nearestTargetPoint(v);
+  if (near.w != 0.0 && cutGap(v) < distance(v, near.xyz)) { return; }
   let out = outwardFrom(v);
   if (out.w == 0.0 || out.w > skinMax() + PULL_WALL * params.h) { return; }
   pullDir[id] = vec4f((v - out.xyz) / out.w, params.pullOffset * params.h - out.w);

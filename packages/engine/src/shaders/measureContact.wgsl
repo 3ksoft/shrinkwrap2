@@ -8,6 +8,7 @@
     return;
   }
   let near = nearestOnTarget(v.pos);
-  if (near.w < 0.0) { return; }
+  // Wierzchołki zaślepki (bliżej ściany odcięcia niż celu) nie mierzą kontaktu z celem.
+  if (near.w < 0.0 || cutGap(v.pos) < near.w) { return; }
   atomicMin(&contactStats.minDist, bitcast<u32>(near.w));
   atomicMax(&contactStats.maxDist, bitcast<u32>(near.w));

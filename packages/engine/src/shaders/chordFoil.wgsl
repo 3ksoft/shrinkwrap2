@@ -20,7 +20,8 @@
     let w = weights[k];
     let p = w.x * a + w.y * b + w.z * c;
     let near = nearestOnTarget(p);
-    if (near.w < 1e-12 || dot(p - near.xyz, normal) <= 0.0) { continue; }
+    // Próbka bliżej ściany odcięcia niż celu należy do zaślepki: cel za przekrojem jej nie odpycha.
+    if (near.w < 1e-12 || cutGap(p) < near.w || dot(p - near.xyz, normal) <= 0.0) { continue; }
     let dir = (p - near.xyz) / near.w;
     let deficit = offset - near.w;
     if (deficit > worst) {

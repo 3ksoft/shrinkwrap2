@@ -171,6 +171,18 @@ export const SHADER_NAMES = [
   "smoothAir",
   "commitAir",
   "dropAir",
+  "cutAir",
+  "clampCut",
+  "clearCutDepth",
+  "splatCutDepth",
+  "pullToCut",
+  "markSeam",
+  "mirrorVerts",
+  "mirrorEdges",
+  "mirrorTris",
+  "mirrorKeep",
+  "startMirror",
+  "finishMirror",
   "markWide",
   "carveView",
   "carveShallow",
@@ -274,7 +286,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "mirror", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -330,6 +342,7 @@ export const BUFFER_LABELS = {
   pullDirScratch: "pullDirScratch",
   edgeTarget: "edgeTarget",
   binCount: "binCount",
+  cutDepth: "cutDepth",
   binTris: "binTris",
   binStart: "binStart",
   foilCheck: "foilCheck",

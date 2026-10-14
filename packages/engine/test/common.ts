@@ -74,7 +74,7 @@ export async function buildMud(
   mesh: Mesh,
   res: number,
   skin: number,
-  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid }: { repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number } } = {},
+  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut }: { repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number } } = {},
 ): Promise<{ rounds: number; passes: number; repairs: number; h: number; origin: number }> {
   device.queue.writeBuffer(r.targetVerts.gpu, 0, new Float32Array(mesh.verts.flat()));
   device.queue.writeBuffer(r.targetTris.gpu, 0, new Uint32Array(mesh.tris.flat()));
@@ -102,6 +102,8 @@ export async function buildMud(
     adaptTolerance,
     pullOffset: PULL_OFFSET,
     carveDepth,
+    cutNormal: cut?.normal ?? [0, 0, 0],
+    cutOffset: cut?.offset ?? 0,
   });
 
   const cells = Math.ceil(res / CELL_GROUP);
@@ -145,7 +147,9 @@ export async function buildMud(
   while (passes < 16) {
     passes++;
     // Linie na wylot liczą się raz; kolejne przebiegi naprawy tylko zabierają powietrze nowym ścianom (`dropAir`).
-    if (mud === "views" && passes > 1) await run(timing, [["dropAir", (pass) => pass.run(p.dropAir, { workgroups: [cells, cells, cells] })]]);
+    // Płaszczyzna odcięcia po każdej odbudowie powietrza: naprawa czyta `air`.
+    const cutAir: [string, PassBody] = ["cutAir", (pass) => pass.run(p.cutAir, { workgroups: [cells, cells, cells] })];
+    if (mud === "views" && passes > 1) await run(timing, [["dropAir", (pass) => pass.run(p.dropAir, { workgroups: [cells, cells, cells] })], cutAir]);
     else await run(timing, [["seedAir", (pass) => pass.run(p.seedAir, { workgroups: [cells, cells, cells] })]]);
     if (mud === "views" && passes === 1) {
       await run(
@@ -178,6 +182,7 @@ export async function buildMud(
           (pass) => pass.run(p.widenAir, { workgroups: [cells, cells, cells] }, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }),
         ]),
       );
+      await run(timing, [cutAir]);
     }
     for (let round = 0; round < (mud === "views" ? 0 : 32); round++) {
       rounds++;
@@ -193,6 +198,7 @@ export async function buildMud(
       flooded = s.floodChanges;
       if (changed === 0) break;
     }
+    if (mud === "flood") await run(timing, [cutAir]);
     if (!repair) break;
     await run(timing, [["repairMud", (pass) => pass.run(p.repairMud, { workgroups: [cells, cells, cells] })]]);
     const s = (await r.mudStats.readback({ dropIfBusy: false })) as { repairs: number };
@@ -214,6 +220,33 @@ export const adjacencyPasses = (): [string, PassBody][] => [
   ["scanAdjacency", (pass) => pass.run(p.scanAdjacency, { workgroups: [1, 1, 1] })],
   ["fillAdjacency", (pass) => pass.run(p.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
   ["sortAdjacency", (pass) => pass.run(p.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+];
+
+/** Dociągnięcie do płaszczyzny odcięcia: mapa głębi zaślepki i wierzchołki widoczne z płaszczyzny do CUT_REACH na ścianę. */
+export const cutPasses = (res: number): [string, PassBody][] => [
+  ["clearCutDepth", (pass) => pass.run(p.clearCutDepth, { workgroups: wideWorkgroups(res * res) })],
+  ["splatCutDepth", (pass) => pass.run(p.splatCutDepth, { indirectBuffer: r.triDispatch })],
+  ["pullToCut", (pass) => pass.run(p.pullToCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+];
+
+/** Lustro względem płaszczyzny odcięcia: krawędź → trójkąty, kopie i martwe elementy, kompaktowanie, CSR. */
+export const mirrorPasses = (): [string, PassBody][] => [
+  ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+  ["markSeam", (pass) => pass.run(p.markSeam, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
+  ["mirrorVerts", (pass) => pass.run(p.mirrorVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ["mirrorEdges", (pass) => pass.run(p.mirrorEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["mirrorKeep", (pass) => pass.run(p.mirrorKeep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ["mirrorTris", (pass) => pass.run(p.mirrorTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
+  ["startMirror", (pass) => pass.run(p.startMirror, { items: 1 })],
+  ["scanCompact", (pass) => pass.run(p.scanCompact, { workgroups: [1, 1, 1] })],
+  ["moveVerts", (pass) => pass.run(p.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ["moveEdges", (pass) => pass.run(p.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["moveTris", (pass) => pass.run(p.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
+  ["commitMesh", (pass) => pass.run(p.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["finishMirror", (pass) => pass.run(p.finishMirror, { items: 1 })],
+  ["prepareDispatch", (pass) => pass.run(p.prepareDispatch, { items: 1 })],
+  ...adjacencyPasses(),
 ];
 
 const relaxPasses = (): [string, PassBody][] =>
@@ -390,6 +423,8 @@ export async function buildSurface(timing: Timing, res: number, levels = 0, pull
         ] as [string, PassBody][])
       : []),
     ...(repair ? repairPasses(res) : []),
+    // Wierzchołki zepchnięte za ścianę odcięcia wracają na nią.
+    ["clampCut", (pass) => pass.run(p.clampCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
   ]);
 }
 

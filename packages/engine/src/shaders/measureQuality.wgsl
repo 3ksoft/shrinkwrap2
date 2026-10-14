@@ -4,7 +4,8 @@
   // Kierunek dają dwa źródła, każde zawodzi gdzie indziej: gradient pola d − s (nie wskazuje strony na ścianach
   // wyrzeźbionych z rzutów, daleko od celu) i obsadzenie błotka (`mudOutward`; przy krawędziach dociągniętej folii
   // widzi powietrze z boku, w głębi błotka go nie ma). Odwrócony musi być względem obu tam, gdzie są określone.
-  // Krótka krawędź (< SHORT_EDGE · h) liczy trójkąty do kolapsu.
+  // Krótka krawędź (< SHORT_EDGE · h) liczy trójkąty do kolapsu. Wierzchołek odbitej połowy folii (lustro, za ścianą odcięcia)
+  // czyta oba kierunki w swoim odbiciu (`keepSide`).
   if (gid.x >= atomicLoad(&counts.triCount)) { return; }
   let t = tris[gid.x];
   let a = verts[t.a].pos;
@@ -12,8 +13,8 @@
   let c = verts[t.c].pos;
   let q = triangleQuality(a, b, c);
   let needle = q < NEEDLE_QUALITY;
-  let field = fieldDirection(a) + fieldDirection(b) + fieldDirection(c);
-  let mud = mudOutward(a) + mudOutward(b) + mudOutward(c);
+  let field = keepSideDir(fieldDirection(keepSide(a)), a) + keepSideDir(fieldDirection(keepSide(b)), b) + keepSideDir(fieldDirection(keepSide(c)), c);
+  let mud = keepSideDir(mudOutward(keepSide(a)), a) + keepSideDir(mudOutward(keepSide(b)), b) + keepSideDir(mudOutward(keepSide(c)), c);
   let n = cross(b - a, c - a);
   let hasField = dot(field, field) > 1e-12;
   let hasMud = dot(mud, mud) > 1e-12;

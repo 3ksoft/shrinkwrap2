@@ -9,7 +9,11 @@
   v.iterPos = v.pos;
   v.invMass = 0.0;
   var w = WrapVertex(vec3f(0.0), 0.0, 0.5 * params.pullOffset * params.h);
-  if (!onWall(v.pos)) {
+  // Wierzchołek bliżej ściany odcięcia niż celu (zaślepka) jest ruchomy: kontakt (`wrapContact`) trzyma go na ścianie.
+  let near = nearestTargetPoint(v.pos);
+  if (cutGap(v.pos) < select(1e30, distance(v.pos, near.xyz), near.w != 0.0)) {
+    v.invMass = 1.0;
+  } else if (!onWall(v.pos)) {
     let out = outwardFrom(v.pos);
     if (out.w > 0.0 && out.w <= skinMax() + PULL_WALL * params.h) {
       v.invMass = 1.0;

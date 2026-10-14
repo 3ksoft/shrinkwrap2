@@ -42,7 +42,7 @@ export function createUi(): UiState {
 }
 
 /** Akcje z efektami poza stanem: zmiana zaznaczenia idzie do silnika, kamera żyje poza Vue. */
-export function createActions(ui: UiState, effects: { select: (ids: Vec3) => void; resetCamera: () => void }): Action[] {
+export function createActions(ui: UiState, effects: { select: (ids: Vec3) => void; resetCamera: () => void; build: () => void }): Action[] {
   const clearSelection = () => {
     ui.selection = [0, 0, 0];
     effects.select(ui.selection);
@@ -66,6 +66,7 @@ export function createActions(ui: UiState, effects: { select: (ids: Vec3) => voi
         clearSelection();
       },
     })),
+    { id: "build", label: "build foil", key: "b", run: effects.build },
     { id: "reset-camera", label: "reset camera", key: "r", run: effects.resetCamera },
     { id: "toggle-help", label: "help", key: "?", run: () => (ui.help = !ui.help) },
   ];

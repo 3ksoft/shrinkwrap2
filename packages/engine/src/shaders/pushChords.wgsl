@@ -20,6 +20,8 @@
       let near = nearestTargetPoint(p);
       if (near.w == 0.0) { continue; }
       let offset = p - near.xyz;
+      // Próbka bliżej ściany odcięcia niż celu należy do zaślepki: cel za przekrojem jej nie odpycha.
+      if (cutGap(p) < length(offset)) { continue; }
       let signed = select(-1.0, 1.0, dot(offset, normal) >= 0.0) * length(offset);
       let deficit = want - signed;
       if (deficit <= 0.0) { continue; }

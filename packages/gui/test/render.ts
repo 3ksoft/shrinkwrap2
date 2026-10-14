@@ -278,5 +278,48 @@ function checker(n: number, a: number[], b: number[]) {
   check(spread > 10 && seen.mean.join() !== bare.mean.join(), `kolor z widoczności celu: rgb ${bare.mean} → ${seen.mean}`);
 }
 
+{
+  // Płaszczyzna odcięcia y < 0: folii pod płaszczyzną nie ma (powietrze po zbudowaniu błotka, wierzchołki zza ściany rzucone na
+  // nią). Widok z boku wzdłuż Z: płaszczyzna y = 0 to środkowy wiersz kadru (z dokładnością do przyciągnięcia do ściany voxela,
+  // ułamek h), więc kilka wierszy pod nim nie ma już pikseli folii. Podgląd płaszczyzny z ukosa dokłada pomarańczu.
+  load("proc/hat.glb");
+  renderer.setAppearance({});
+  await sw.analyzeTarget();
+  renderer.view.target = "hidden";
+  renderer.view.foil = "solid";
+  camera.lookAlong(2, 1);
+  const MARGIN = 4;
+  const below = async () => {
+    renderer.render(color, camera, drawn);
+    const px = await readPixels();
+    let under = 0;
+    let all = 0;
+    for (let i = 0; i < SIZE * SIZE; i++) {
+      if (px[4 * i] === px[0] && px[4 * i + 1] === px[1] && px[4 * i + 2] === px[2]) continue;
+      all++;
+      if (Math.floor(i / SIZE) > SIZE / 2 + MARGIN) under++;
+    }
+    return { under, all };
+  };
+  await sw.buildFoil(96);
+  const whole = await below();
+  sw.setCut({ axis: 1, sign: -1, at: 0 });
+  await sw.buildFoil(96);
+  const cut = await below();
+  check(whole.under > 0 && cut.under === 0 && cut.all > 0, `odcięcie y < 0: pikseli folii pod płaszczyzną ${whole.under} → ${cut.under} (cała folia ${whole.all} → ${cut.all})`);
+  camera.reset();
+  const plain = await frame(3);
+  renderer.setCutPreview(sw.cutPlane(96));
+  const preview = await frame(3);
+  renderer.setCutPreview(null);
+  sw.setCut(null);
+  check(
+    preview.coverage > plain.coverage && preview.mean[0]! - preview.mean[2]! > plain.mean[0]! - plain.mean[2]! + 10,
+    `podgląd płaszczyzny: ${(100 * plain.coverage).toFixed(1)}% → ${(100 * preview.coverage).toFixed(1)}% kadru, rgb ${plain.mean} → ${preview.mean}`,
+  );
+  renderer.view.target = "appearance";
+  renderer.view.foil = "hidden";
+}
+
 sw.device.destroy();
 if (failures.length > 0) process.exit(1);
