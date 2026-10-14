@@ -1186,6 +1186,10 @@ export class Renderer {
   private targetViewsDirty = false;
   /** Płaszczyzna odcięcia ustawiona w panelu, a jeszcze nie zbudowana; null bez podglądu. */
   private preview: CutPlane | null = null;
+  /** Widoki wgranego arkusza z flagą głębi z `setSheet` (bez głębi obrazu 0). */
+  private sheetViewRecords: SheetViewRecord[] = [];
+  /** Rzut porównuje głębię obrazu z celem (`SheetView.depth`); wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
+  private depthAware = true;
 
   private constructor(
     private readonly device: GPUDevice,
@@ -1748,9 +1752,22 @@ export class Renderer {
       this.engine.rebindResources();
     }
     this.device.queue.writeTexture({ texture: imageDepth.gpu }, depth.data, { bytesPerRow: 4 * depth.width }, [depth.width, depth.height]);
-    this.writeSheetViews(sheet.depth ? sheet.views : sheet.views.map((view) => ({ ...view, depth: 0 })));
+    this.sheetViewRecords = sheet.depth ? sheet.views : sheet.views.map((view) => ({ ...view, depth: 0 }));
+    this.writeSheetViews(this.awareViews());
     this.sheetLoaded = true;
     this.sheetDirty = true;
+  }
+
+  /** Porównanie głębi obrazu z celem w rzucie arkusza; wyłączone działa jak arkusz bez głębi. */
+  setDepthAware(value: boolean): void {
+    this.depthAware = value;
+    if (!this.sheetLoaded) return;
+    this.writeSheetViews(this.awareViews());
+    this.sheetDirty = true;
+  }
+
+  private awareViews(): SheetViewRecord[] {
+    return this.depthAware ? this.sheetViewRecords : this.sheetViewRecords.map((view) => ({ ...view, depth: 0 }));
   }
 
   /** Przekształcenie tekstury celu do barw rzutów z ostatniego przeliczenia (pomiar w testach). */

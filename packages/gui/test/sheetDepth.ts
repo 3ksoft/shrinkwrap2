@@ -6,6 +6,8 @@
 //    kolorem magenty, jak rondo kapelusza z twarzą z obrazu. Kafle wchłaniają wygięcie (mały rozrzut), a pas wypada:
 //    z rzutu (punkty folii w pasie odrzucone w trybie depth, poza pasem nie) i z dopasowania barw (A i B jak bez pasa).
 //    Bez głębi ten sam pas przesuwa barwy (kontrola, że test jest czuły).
+// C. Arkusz z głębią przy wyłączonym porównaniu (`setDepthAware(false)`) daje to samo dopasowanie barw co bez głębi, a po
+//    włączeniu to samo co z głębią.
 import { create, globals } from "webgpu";
 import { OrbitCamera } from "../src/camera";
 import { createEngine } from "../src/engine";
@@ -178,6 +180,15 @@ for (const res of [64, 96, 128]) {
   const plain = await renderer.readSheetFit();
   const plainErr = Math.max(...plain.offset.map((x, k) => Math.abs(x - b[k]!)), ...plain.scale.map((x, k) => Math.abs(x / a[k]! - 1)));
   check(plainErr > 0.03, `res ${res} barwy bez głębi (kontrola, pas w dopasowaniu): skala [${fmt(plain.scale)}], przesunięcie [${fmt(plain.offset)}] (błąd ${plainErr.toFixed(3)})`);
+  const gap = (x: typeof fit, y: typeof fit) => Math.max(...[0, 1, 2].flatMap((k) => [Math.abs(x.scale[k]! - y.scale[k]!), Math.abs(x.offset[k]! - y.offset[k]!)]));
+  renderer.setSheet({ image, views: [view], depth });
+  renderer.setDepthAware(false);
+  renderer.render(color, camera, mesh.indices.length / 3);
+  const off = await renderer.readSheetFit();
+  renderer.setDepthAware(true);
+  renderer.render(color, camera, mesh.indices.length / 3);
+  const on = await renderer.readSheetFit();
+  check(gap(off, plain) < 1e-4 && gap(on, fit) < 1e-4, `res ${res} depth aware: wyłączone jak bez głębi (różnica ${gap(off, plain).toExponential(1)}), włączone jak z głębią (różnica ${gap(on, fit).toExponential(1)})`);
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);

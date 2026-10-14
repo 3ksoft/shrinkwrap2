@@ -104,8 +104,11 @@ watch(meshKind, (kind) => {
 const ui = createUi();
 const sheetAvailable = ref(false);
 /** Podgląd obrazu rzutu w panelu budowy: wyrównany (ten, który rzut bierze) i oryginał sprzed wyrównania. */
-const sheetPreview = ref<{ image: string; original: string | null; size: string } | null>(null);
+const sheetPreview = ref<{ image: string; original: string | null; size: string; depth: boolean } | null>(null);
 const sheetOriginal = ref(false);
+/** Rzut arkusza porównuje głębię obrazu z celem; wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
+const depthAware = ref(true);
+watch(depthAware, (value) => renderer?.setDepthAware(value));
 const sheetLarge = ref(false);
 /** Tryby wyświetlania aktywnego obiektu; sheet i depth tylko z wgranym arkuszem. */
 const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
@@ -184,6 +187,7 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   sheetPreview.value = {
     image: URL.createObjectURL(blob),
     original: spec.alignedFrom ? new URL(spec.alignedFrom.image, base).href : null,
+    depth: Boolean(spec.depth),
     size: `${bitmap.width}×${bitmap.height}${spec.depth ? " · depth" : ""}${spec.views[0]?.perspective ? " · perspective" : ""}`,
   };
 }
@@ -574,6 +578,10 @@ onUnmounted(() => {
       <label v-if="sheetPreview.original" title="show the image before it was bent to the model silhouette (preview only, the projection keeps the aligned one)">
         original
         <input v-model="sheetOriginal" type="checkbox" />
+      </label>
+      <label v-if="sheetPreview.depth" title="compare the image depth with the target and drop the projection where they disagree; off projects the sheet onto the surface without it">
+        depth aware
+        <input v-model="depthAware" type="checkbox" />
       </label>
     </template>
   </div>
