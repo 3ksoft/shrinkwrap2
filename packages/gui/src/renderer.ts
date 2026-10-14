@@ -536,7 +536,37 @@ for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
     }
     if (weight > 0.0) { accept[k] = sum / weight; }
 }
-sheetTriAccept[gid.x] = accept;`;
+sheetTriAccept[4u * gid.x] = accept;`;
+
+/**
+ * Zgoda w wierzchołkach i narożnikach trójkątów folii: suma zgody trójkątów (`sheetTriAccept`) w każdym wierzchołku
+ * (`sheetVertAccept`, stały przecinek SHEET_VERT_ONE, licznik w czwartym słowie), potem w narożnikach średnia wierzchołka
+ * (`sheetTriAccept` ma 4 wektory na trójkąt: średnią trójkąta i trzy narożniki). Fragment interpoluje ją barycentrycznie, więc granica rzutu idzie płynnie za zgodnością głębi przez
+ * kolejne trójkąty; decyzja jednego trójkąta szła zębami (dolny brzeg daszka czapki).
+ */
+const SHEET_VERT_ONE = 65536;
+const SHEET_VERT_CLEAR = /* wgsl */ `
+if (gid.x >= atomicLoad(&counts.vertCount)) { return; }
+for (var i = 0u; i < 4u; i++) { atomicStore(&sheetVertAccept[4u * gid.x + i], 0u); }`;
+const SHEET_VERT_ACCEPT = /* wgsl */ `
+if (gid.x >= atomicLoad(&counts.triCount)) { return; }
+let t = tris[gid.x];
+let accept = clamp(sheetTriAccept[4u * gid.x], vec4f(0.0), vec4f(1.0));
+for (var c = 0u; c < 3u; c++) {
+    let v = select(select(t.c, t.b, c == 1u), t.a, c == 0u);
+    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) { atomicAdd(&sheetVertAccept[4u * v + k], u32(round(accept[k] * ${SHEET_VERT_ONE}.0))); }
+    atomicAdd(&sheetVertAccept[4u * v + 3u], 1u);
+}`;
+const SHEET_CORNERS = /* wgsl */ `
+if (gid.x >= atomicLoad(&counts.triCount)) { return; }
+let t = tris[gid.x];
+for (var c = 0u; c < 3u; c++) {
+    let v = select(select(t.c, t.b, c == 1u), t.a, c == 0u);
+    let n = max(f32(atomicLoad(&sheetVertAccept[4u * v + 3u])), 1.0);
+    var corner = vec4f(1.0);
+    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) { corner[k] = f32(atomicLoad(&sheetVertAccept[4u * v + k])) / ${SHEET_VERT_ONE}.0 / n; }
+    sheetTriAccept[4u * gid.x + 1u + c] = corner;
+}`;
 
 const SHEET_FIT_SAMPLE = /* wgsl */ `
 if (gid.x >= atomicLoad(&counts.triCount)) { return; }
@@ -547,7 +577,7 @@ let c = verts[t.c].pos;
 let p = (a + b + c) / 3.0;
 let normal = normalize(cross(b - a, c - a));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-    let sheet = sheetSample(k, p, sheetMajority(sheetTriAccept[gid.x][k]));
+    let sheet = sheetSample(k, p, sheetMajority(sheetTriAccept[4u * gid.x][k]));
     if (sheet.a * sheetCover(k, p, normal) < 0.5) { continue; }
     let texel = targetProjected(p, normal);
     if (texel.a == 0.0) { continue; }
@@ -787,7 +817,7 @@ let texel = targetProjected(p, normal);
 if (texel.a == 0.0) { return; }
 let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-    let sheet = sheetSample(k, p, sheetMajority(sheetTriAccept[gid.x][k]));
+    let sheet = sheetSample(k, p, sheetMajority(sheetTriAccept[4u * gid.x][k]));
     if (sheet.a * sheetCover(k, p, normal) < 0.5) { continue; }
     let c = clamp(vec3i(floor(seamCell(p))), vec3i(0), vec3i(${SEAM_RES - 1}));
     let i = 4u * seamIndex(c);
@@ -875,7 +905,10 @@ if (camera.foilSource == ${FOIL.sheet}u) {
     var weight = 0.0;
     var cover = 0.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-        let sheet = sheetSample(k, world, sheetMajority(sheetTriAccept[tri.x][k]));
+        // Zgoda z narożników trójkąta interpolowana barycentrycznie (\`sheetTriAccept\`, narożniki).
+        let corner = 4u * tri.x + 1u;
+        let accept = bary.x * sheetTriAccept[corner][k] + bary.y * sheetTriAccept[corner + 1u][k] + bary.z * sheetTriAccept[corner + 2u][k];
+        let sheet = sheetSample(k, world, sheetMajority(accept));
         let c = sheetFacing(k, world, normal);
         let w = c * c * sheet.a;
         sum += w * sheet.rgb;
@@ -1033,6 +1066,8 @@ let world = bakeVerts[2u * index].xyz;
 let uv = bakeVerts[2u * index + 1u].xy;
 out.position = vec4f(2.0 * uv.x - 1.0, 1.0 - 2.0 * uv.y, 0.5, 1.0);
 out.world = world;
+let corner = vertexIndex % 3u;
+out.bary = vec3f(f32(corner == 0u), f32(corner == 1u), f32(corner == 2u));
 out.tri = vec2u(vertexIndex / 3u, 0u);`;
 
 const BAKE_FRAGMENT = /* wgsl */ `
@@ -1153,6 +1188,7 @@ export class Renderer {
       depthTile: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       depthTilePrior: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       triAccept: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+      corners: { clear: ReturnType<Sandblaster<typeof $.t>["compute"]>; accept: ReturnType<Sandblaster<typeof $.t>["compute"]>; write: ReturnType<Sandblaster<typeof $.t>["compute"]> };
       depthFinalize: ReturnType<Sandblaster<typeof $.t>["compute"]>;
       depthTiles: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       imageDepth: ReturnType<Sandblaster<typeof $.t>["texture"]>;
@@ -1339,7 +1375,7 @@ export class Renderer {
     const counts = engine.buffer(engine.type("Counts"), { label: "counts", buffer: resources.counts.gpu });
     const triDispatch = engine.buffer(engine.type("DispatchArgs"), { label: "triDispatch", buffer: resources.triDispatch.gpu });
     // Zgoda głębi na trójkąt folii i rzut (`SHEET_TRI_ACCEPT`).
-    const sheetTriAccept = engine.buffer(engine.type("vec4f"), { label: "sheetTriAccept", count: resources.tris.compiledInfo.count });
+    const sheetTriAccept = engine.buffer(engine.type("vec4f"), { label: "sheetTriAccept", count: 4 * resources.tris.compiledInfo.count });
     const triAccept = { sheetTriAccept: { resource: sheetTriAccept, buffer: { type: "read-only-storage" } } } as const;
     const triAcceptPass = engine.compute({
       label: "sheetTriAccept",
@@ -1354,6 +1390,23 @@ export class Renderer {
         sheetTriAccept,
       },
       compute: { entryPoint: "sheetTriAcceptPass", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_TRI_ACCEPT },
+    });
+    // Zgoda w wierzchołkach i narożnikach trójkątów (`SHEET_VERT_ACCEPT`, `SHEET_CORNERS`).
+    const sheetVertAccept = engine.buffer(engine.type("au32"), { label: "sheetVertAccept", count: 4 * resources.verts.compiledInfo.count });
+    const vertClear = engine.compute({
+      label: "sheetVertClear",
+      resources: { counts, sheetVertAccept },
+      compute: { entryPoint: "sheetVertClearPass", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_VERT_CLEAR },
+    });
+    const vertAccept = engine.compute({
+      label: "sheetVertAccept",
+      resources: { counts, tris: { resource: tris, buffer: { type: "read-only-storage" } }, ...triAccept, sheetVertAccept },
+      compute: { entryPoint: "sheetVertAcceptPass", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_VERT_ACCEPT },
+    });
+    const corners = engine.compute({
+      label: "sheetCorners",
+      resources: { counts, tris: { resource: tris, buffer: { type: "read-only-storage" } }, sheetVertAccept, sheetTriAccept },
+      compute: { entryPoint: "sheetCornersPass", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_CORNERS },
     });
     const fitSample = engine.compute({
       label: "sheetFitSample",
@@ -1542,7 +1595,7 @@ export class Renderer {
     // Atlas eksportu: do 2 · MAX_VERTS wierzchołków (szwy atlasu rozcinają wierzchołki folii), indeksy trójkątów folii.
     const bakeVerts = engine.buffer(engine.type("vec4f"), { label: "bakeVerts", count: 4 * LIMITS.MAX_VERTS });
     const bakeIndices = engine.buffer(engine.type("u32"), { label: "bakeIndices", count: 3 * LIMITS.MAX_TRIS });
-    const bakeVaryings = engine.type({ position: "builtin_position", world: "location1_vec3f", tri: "flat3_vec2u" });
+    const bakeVaryings = engine.type({ position: "builtin_position", bary: "location0_vec3f", world: "location1_vec3f", tri: "flat3_vec2u" });
     const bake = engine.render({
       label: "bake",
       includes: [PALETTE_WGSL, TARGET_POINT, TARGET_TEXEL, TARGET_VIEW_AXES, TARGET_PROJECTED, SHEET_SAMPLE, SEAM_CELL, SEAM_OFFSET],
@@ -1607,7 +1660,7 @@ export class Renderer {
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
     const baking = { program: bake, verts: bakeVerts, indices: bakeIndices };
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking);
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking);
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1840,6 +1893,10 @@ export class Renderer {
           }
           // Zgoda głębi na trójkąt folii: decyzja większości dla dopasowania barw, szwu, folii i wypiekania.
           pass.run(this.sheet.triAccept, { indirectBuffer: this.sheet.triDispatch });
+          // Zgoda w narożnikach trójkątów do interpolacji w folii i wypiekaniu.
+          pass.run(this.sheet.corners.clear, { workgroups: [Math.ceil(LIMITS.MAX_VERTS / 64), 1, 1] });
+          pass.run(this.sheet.corners.accept, { indirectBuffer: this.sheet.triDispatch });
+          pass.run(this.sheet.corners.write, { indirectBuffer: this.sheet.triDispatch });
           pass.run(this.sheet.fitSample, { indirectBuffer: this.sheet.triDispatch });
           pass.run(this.sheet.fitFinalize, { workgroups: [1, 1, 1] });
           // Szew na brzegu rzutu: różnice po dopasowaniu barw, rozlane od brzegu z zanikiem.
