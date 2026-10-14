@@ -45,10 +45,12 @@ export const COLLAPSE_ROUNDS = 3;
  */
 export const SIMPLIFY_ROUNDS = 40;
 /**
- * Rundy naprawy na końcu budowy: kontrola folii, kolaps krawędzi trójkątów przecinających się albo odwróconych
- * (do środka, z warunkiem łącza i bez trójkątów zdegenerowanych); stałe w `includes/repairFan.wgsl`.
+ * Rundy naprawy na końcu budowy: kontrola folii, kolaps krawędzi trójkątów przecinających się, igieł i odwróconych
+ * (z warunkiem łącza i jakości wachlarza); stałe w `includes/repairFan.wgsl`. Runda zwija jedną krawędź na skupisko
+ * (zwycięzcy mają rozłączne wachlarze), a kolaps nie sprawdza geometrii nowego wachlarza, więc przy 16 rundach
+ * przecięcia czasem wracają.
  */
-export const REPAIR_ROUNDS = 3;
+export const REPAIR_ROUNDS = 8;
 /**
  * Owijanie (`wrapStart`, potem WRAP_SUBSTEPS podstepów): krawędzie skrócone do WRAP_SHRINK obecnej długości
  * (`wrapRest`), ssanie w stronę celu (`foilNormals`, `suckFoil`, krok WRAP_SUCTION), WRAP_ITERATIONS iteracji Jacobiego
@@ -98,21 +100,18 @@ export const VIS_VIEWS = [
   [-ISO, ISO, -ISO],
   [ISO, ISO, -ISO],
 ] as const;
+/** Kierunki linii rzeźbienia na wylot (`carveView`): 13 kierunków kratki i spirala na półsferze; ta sama liczba w `includes/carveLines.wgsl`. */
+export const CARVE_LINES = 253;
+/** Domyślna głębokość płytkiego kopania (`carveShallow`) w h: tyle błotka linia trafiająca w model może wyciąć od powietrza na wylot. */
+export const CARVE_DEPTH = 4;
+/** Domyślna liczba rund wygładzania powietrza po rzeźbieniu liniami (`smoothAir`). */
+export const CARVE_SMOOTH = 4;
 /** Rekordy `triDraw`: 0 rysuje folię, 1 + k rysuje ją dla rzutu arkusza k (firstInstance = k). */
 export const FOIL_DRAWS = 4;
 /** Promienie na rzut, rozłożone w stożku tolerancji `Params.viewCone`. */
 export const VIS_VIEW_RAYS = 48;
 /** Promień otwarcia wolnej przestrzeni przy rzeźbieniu, w komórkach; ta sama stała w `includes/carve.wgsl`. */
 export const CARVE_WIDTH = 1;
-/** Sondy rzeźbienia: kostka (komórki), promienie na sondę i zasięg promienia (komórki); te same liczby w `includes/carve.wgsl`. */
-export const PROBE_BLOCK = 4;
-export const PROBE_RAYS = 64;
-export const PROBE_REACH = 32;
-/** Kratka zgrubna (szablon rzeźbienia): res / COARSE, ten sam początek; ta sama liczba w `includes/coarse.wgsl`. */
-export const COARSE = 4;
-/** Najmniejsza rozdzielczość, przy której buduje się szablon zgrubny. */
-export const COARSE_MIN_RES = 128;
-export const PROBE_SLOTS = Math.ceil(LIMITS.MAX_GRID_RES / PROBE_BLOCK) ** 3;
 /** Domyślna tolerancja rzutu: półkąt stożka. */
 export const VIEW_CONE = (30 * Math.PI) / 180;
 /** Histogram widoczności celu: koszyki na [0, VIS_HIST_MAX], ostatni zbiera resztę; te same liczby w `histogramVisibility.wgsl`. */
@@ -169,13 +168,13 @@ export const SHADER_NAMES = [
   "markHidden",
   "seedAir",
   "floodAxis",
+  "smoothAir",
+  "commitAir",
+  "dropAir",
+  "markWide",
   "carveView",
+  "carveShallow",
   "widenAir",
-  "clearProbes",
-  "seedProbes",
-  "carveProbes",
-  "fillCoarse",
-  "copyCoarse",
   "settleHeld",
   "repairMud",
   "seedNearAir",
@@ -275,7 +274,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap", "probe", "coarse"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {
@@ -292,6 +291,8 @@ export const BUFFER_LABELS = {
   sweep: "sweep",
   dist: "dist",
   air: "air",
+  wideMask: "wideMask",
+  airNext: "airNext",
   partials: "partials",
   mudStats: "mudStats",
   cellVert: "cellVert",
@@ -307,8 +308,6 @@ export const BUFFER_LABELS = {
   jump: "jump",
   adaptPass: "adaptPass",
   carvePass: "carvePass",
-  probeSlots: "probeSlots",
-  coarseAir: "coarseAir",
   foilDist: "foilDist",
   foilTri: "foilTri",
   targetGap: "targetGap",

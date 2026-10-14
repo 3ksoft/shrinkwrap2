@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
-import { ADAPT_TOLERANCE, VIS_HIST_MAX } from "@shrinkwrap/engine";
+import { ADAPT_TOLERANCE, CARVE_DEPTH, CARVE_SMOOTH, REPAIR_ROUNDS, VIS_HIST_MAX } from "@shrinkwrap/engine";
 import { OrbitCamera } from "./camera";
 import Gizmo from "./Gizmo.vue";
 import HelpPanel from "./HelpPanel.vue";
@@ -34,7 +34,7 @@ const res = ref(256);
 /** Siatka folii: jednolita albo adaptacyjna (grubsza tam, gdzie cel jest mało widoczny). */
 const meshKind = ref<"uniform" | "adaptive">("adaptive");
 /** Dociąganie folii do celu: odległość w h albo wyłączone (folia na skinie). */
-const PULLS = [0.5, 0.25, 0.1];
+const PULLS = [0.5, 0.25, 0.1, 0.05];
 const pullOffset = ref<number | null>(0.1);
 watch(pullOffset, (value) => {
   sw?.setPull(value);
@@ -58,9 +58,10 @@ watch(collapseOn, (value) => {
   sw?.setCollapse(value);
   void rebuildFoil();
 });
-/** Naprawa przecięć i odwróconych kolapsem krawędzi na końcu budowy. */
-const repairOn = ref(true);
-watch(repairOn, (value) => {
+/** Rundy naprawy przecięć, igieł i odwróconych kolapsem krawędzi na końcu budowy; 0 wyłącza. */
+const REPAIRS = [0, 1, 2, 3, 4, 6, 8];
+const repairRounds = ref(REPAIR_ROUNDS);
+watch(repairRounds, (value) => {
   sw?.setRepair(value);
   void rebuildFoil();
 });
@@ -83,21 +84,30 @@ watch(tolerance, (value) => {
   sw?.setAdaptTolerance(value);
   void rebuildFoil();
 });
-/** Błotko: flood z brzegu kratki albo rzeźbienie liniami prostymi z rzutów. */
+/** Błotko: flood z brzegu kratki albo rzeźbienie liniami prostymi z rzutów (tylko na wylot). */
 const mudKind = ref<"flood" | "views">("views");
-/** Przy rzeźbieniu z rzutów: sondy przy celu i szablon zgrubny (ślepe otwory). */
-const probesOn = ref(true);
-watch(probesOn, (value) => {
-  sw?.setProbes(value);
-  void rebuildFoil();
-});
-const coarseOn = ref(true);
-watch(coarseOn, (value) => {
-  sw?.setCoarse(value);
-  void rebuildFoil();
-});
 watch(mudKind, (kind) => {
   sw?.setMud(kind);
+  void rebuildFoil();
+});
+/** Płytkie kopanie przy rzeźbieniu liniami: tyle h błotka linia trafiająca w model wycina od powietrza na wylot. */
+const DIGS = [0, 1, 2, 4, 8, 16];
+const carveDepth = ref(CARVE_DEPTH);
+watch(carveDepth, (value) => {
+  sw?.setCarveDepth(value);
+  void rebuildFoil();
+});
+/** Linie na wylot także przez wąskie szczeliny węższe od korytarza (szpary między palcami). */
+const narrowOn = ref(false);
+watch(narrowOn, (value) => {
+  sw?.setNarrow(value);
+  void rebuildFoil();
+});
+/** Rundy wygładzania powietrza po rzeźbieniu liniami (sterczące komórki błotka, ślepe dołki). */
+const SMOOTHS = [0, 1, 2, 4];
+const smoothRounds = ref(CARVE_SMOOTH);
+watch(smoothRounds, (value) => {
+  sw?.setSmooth(value);
   void rebuildFoil();
 });
 watch(meshKind, (kind) => {
@@ -114,8 +124,8 @@ const sheetLarge = ref(false);
 const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
 const foil = ref<FoilStats | null>(null);
 const analysis = ref<TargetAnalysis | null>(null);
-/** Próg widoczności: dolny 1 % skali (v ≤ 0.01) to zakryte, które wypełnia błotko. */
-const threshold = ref(0.01);
+/** Próg widoczności: zakryte poniżej niego wypełnia błotko; 0 wyłącza wypełnianie (folia jak najbliżej celu). */
+const threshold = ref(0);
 watch(threshold, (value) => {
   sw?.setVisibilityThreshold(value);
   void rebuildFoil();
@@ -366,14 +376,15 @@ onMounted(async () => {
     sw = await createEngine();
     // Ustawienia budowy z panelu: watch działa dopiero na zmianę, więc stan początkowy idzie do silnika tu.
     sw.setMud(mudKind.value);
-    sw.setProbes(probesOn.value);
-    sw.setCoarse(coarseOn.value);
+    sw.setCarveDepth(carveDepth.value);
+    sw.setSmooth(smoothRounds.value);
+    sw.setNarrow(narrowOn.value);
     sw.setAdaptive(meshKind.value === "adaptive");
     sw.setPull(pullOffset.value);
     sw.setWrap(wrapOn.value);
     sw.setRelax(relaxOn.value);
     sw.setCollapse(collapseOn.value);
-    sw.setRepair(repairOn.value);
+    sw.setRepair(repairRounds.value);
     sw.setSimplify(simplifyOn.value);
     sw.setFlip(flipOn.value);
     sw.setAdaptTolerance(tolerance.value);
@@ -465,13 +476,21 @@ onUnmounted(() => {
         <option value="views">views</option>
       </select>
     </label>
-    <label v-if="mudKind === 'views'" title="carving probes in the air near the target: concave corners the views miss, only towards target triangles the views see">
-      probes
-      <input v-model="probesOn" type="checkbox" />
+    <label v-if="mudKind === 'views'" title="shallow digging: a line that hits the target may cut this much mud below the air carved by lines that pass through">
+      dig
+      <select v-model.number="carveDepth">
+        <option v-for="d in DIGS" :key="d" :value="d">{{ d === 0 ? "off" : d + " h" }}</option>
+      </select>
     </label>
-    <label v-if="mudKind === 'views'" title="coarse template (res / 4, from res 128): blind holes narrower than a coarse cell stay mud, lines carve through them only when they come out the other side">
-      coarse
-      <input v-model="coarseOn" type="checkbox" />
+    <label v-if="mudKind === 'views'" title="lines that pass through also through gaps narrower than the carving corridor (between fingers); blind ones stay closed">
+      narrow
+      <input v-model="narrowOn" type="checkbox" />
+    </label>
+    <label v-if="mudKind === 'views'" title="smoothing rounds after carving: lone mud cells sticking into the air and blind one-cell pits are removed">
+      smooth
+      <select v-model.number="smoothRounds">
+        <option v-for="n in SMOOTHS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
+      </select>
     </label>
     <label>
       mesh
@@ -507,9 +526,11 @@ onUnmounted(() => {
       simplify
       <input v-model="simplifyOn" type="checkbox" />
     </label>
-    <label title="collapse edges of self-intersecting and flipped triangles at the end of the build">
+    <label title="rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build">
       repair
-      <input v-model="repairOn" type="checkbox" />
+      <select v-model.number="repairRounds">
+        <option v-for="n in REPAIRS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
+      </select>
     </label>
     <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification where the target is hidden; visible parts keep at most 0.5 h">
       tol

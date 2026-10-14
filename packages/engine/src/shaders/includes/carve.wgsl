@@ -28,10 +28,3 @@ fn wide(c: vec3<i32>) -> bool {
     return true;
 }
 
-/** Sondy rzeźbienia (`seedProbes`, `carveProbes`): kostka, odległość od celu w h, promienie na sondę, zasięg promienia w komórkach, najmniejsza widoczność trójkąta celu na końcu promienia. Te same liczby w layout.ts. */
-const PROBE_BLOCK: u32 = 4u;
-const PROBE_NEAR: f32 = 2.0;
-const PROBE_FAR: f32 = 6.0;
-const PROBE_RAYS: u32 = 64u;
-const PROBE_REACH: f32 = 32.0;
-const PROBE_SEEN: f32 = 0.2;

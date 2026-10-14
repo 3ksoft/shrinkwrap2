@@ -1,51 +1,40 @@
-  // Rzeźbienie z rzutu carvePass.view: powietrze to komórki, które kamera rzutu (w nieskończoności, po
-  // stronie visView) widzi po linii prostej przez komórki z d > s. Linię prowadzi komórka startowa, czyli
-  // ta, której poprzednik w kierunku promienia leży poza kratką. Krok po przekątnej (ujęcia izometryczne)
-  // wymaga wolnej schodkowej ścieżki przez sąsiadów po ścianach i oznacza ją jako powietrze, więc
-  // powietrze jest spójne po ścianach, a promień nie przemyka przez cienką ściankę po narożniku. Promień idzie tylko
-  // przez komórki wolne razem z sąsiadami (`wide`), a komórki przy celu oddaje potem `widenAir`.
-  // Szablon zgrubny (`allowed`): odcinek linii przez komórki z dala od powietrza zgrubnego wchodzi tylko wtedy, gdy linia
-  // wychodzi z niego z powrotem do dozwolonej komórki w COARSE_THROUGH krokach (otwór na wylot przez ściankę);
-  // kończący się w nim (otwór ślepy) albo dłuższy (przejście przez wnętrze bryły) odpada.
-  // Pierwszy przebieg liczy, ile kroków linii przyjąć, drugi je oznacza.
+  // Rzeźbienie linią kierunku carvePass.view (`carveDirection`): komórka jest błotkiem, dopóki nie przejdzie przez nią linia
+  // na wylot, czyli od brzegu do brzegu kratki przez komórki z d > s, nigdzie nie dotykając modelu. Taka linia cała staje
+  // się powietrzem, a linia, która trafia w model, nie rzeźbi nic: wnęka widoczna tylko z jednej strony (dno misy, wnętrze
+  // kotła, ślepy otwór) zostaje zamknięta, a otwór na wylot się otwiera. Linie kierunku startują ze środków komórek ścian
+  // kratki, przez które wchodzą, i idą krokami po ścianach komórek (DDA), więc powietrze jest spójne po ścianach, a linia
+  // nie przemyka przez cienką ściankę po narożniku. Linia idzie tylko przez komórki wolne razem z sąsiadami (`wideMask`), a
+  // komórki przy celu oddaje potem `widenAir`. Pierwszy przebieg sprawdza, czy linia wychodzi na wylot, drugi ją oznacza.
   if (any(gid >= vec3<u32>(params.res))) { return; }
-  let dir = visView(carvePass.view);
-  let step = vec3<i32>(-sign(dir));
+  // Kierunki od CARVE_LINES w górę: te same linie przez wąskie szczeliny (komórki tylko wolne, bez korytarza), też tylko
+  // na wylot: szpara między palcami przechodzi na wylot, ale jest węższa niż korytarz.
+  let need = select(2u, 1u, carvePass.view >= CARVE_LINES);
+  let dir = carveDirection(carvePass.view % CARVE_LINES);
   let start = vec3<i32>(gid);
-  if (inGrid(start - step)) { return; }
-  let axes = vec3<i32>(abs(step));
-  let diagonal = axes.x + axes.y + axes.z > 1;
-  var commit = 0u;
+  let last = i32(params.res) - 1;
+  var entry = false;
+  for (var a = 0u; a < 3u; a++) {
+    entry = entry || (dir[a] > 1e-6 && start[a] == 0) || (dir[a] < -1e-6 && start[a] == last);
+  }
+  if (!entry) { return; }
+  let step = vec3<i32>(sign(dir));
+  let inv = 1.0 / max(abs(dir), vec3f(1e-9));
   for (var pass_ = 0u; pass_ < 2u; pass_++) {
     var cur = start;
+    var next = 0.5 * inv;
+    var through = false;
     for (var k = 0u; k < 3u * params.res; k++) {
-      if (pass_ == 1u && k >= commit) { return; }
-      if (!inGrid(cur) || !wide(cur)) { break; }
-      if (pass_ == 0u) {
-        if (allowed(cur)) { commit = k + 1u; }
-        else if (k >= commit + COARSE_THROUGH) { break; }
+      if (!inGrid(cur)) {
+        through = true;
+        break;
       }
+      if (wideMask[cellIndex(vec3<u32>(cur))] < need) { break; }
       if (pass_ == 1u) { air[cellIndex(vec3<u32>(cur))] = 1u; }
-      let next = cur + step;
-      if (diagonal) {
-        // Sześć schodkowych ścieżek cur → next przez dwie komórki pośrednie; pierwsza wolna wygrywa.
-        var found = false;
-        for (var order = 0u; order < 6u && !found; order++) {
-          let a = order / 2u;
-          let b = (a + 1u + (order & 1u)) % 3u;
-          let first = cur + axisVector(a) * step;
-          let second = first + axisVector(b) * step;
-          if (inGrid(first) && inGrid(second) && wide(first) && wide(second)) {
-            if (pass_ == 1u) {
-              air[cellIndex(vec3<u32>(first))] = 1u;
-              air[cellIndex(vec3<u32>(second))] = 1u;
-            }
-            found = true;
-          }
-        }
-        if (!found) { break; }
-      }
-      cur = next;
+      var axis = 0u;
+      if (next.y < next[axis]) { axis = 1u; }
+      if (next.z < next[axis]) { axis = 2u; }
+      cur[axis] += step[axis];
+      next[axis] += inv[axis];
     }
-    if (commit == 0u) { return; }
+    if (!through) { return; }
   }

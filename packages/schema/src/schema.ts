@@ -53,6 +53,7 @@ export const $ = scope({
     viewCone: "f32",
     adaptTolerance: "f32",
     pullOffset: "f32",
+    carveDepth: "f32",
   },
 
   Counts: {

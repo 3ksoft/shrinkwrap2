@@ -1,7 +1,7 @@
 // Naprawa folii: kolaps krawędzi trójkątów przecinających się, igieł i odwróconych. Te same liczby w layout.ts.
 /** Najdłuższa krawędź do naprawy w h (po upraszczaniu trójkąty mają po kilka h); krótsze idą pierwsze. */
 const REPAIR_EDGE: f32 = 16.0;
-/** Najgorsza jakość nowego trójkąta wachlarza. */
+/** Najgorsza jakość nowego trójkąta wachlarza; niższa przechodzi, gdy wachlarz nie był lepszy przed kolapsem. */
 const REPAIR_QUALITY: f32 = 0.02;
 
 /**

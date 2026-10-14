@@ -1,15 +1,18 @@
-// Błotko rzeźbione z rzutów (`carveView`) zamiast floodu: powietrze to tylko to, co któryś z rzutów
-// VIS_VIEWS widzi po linii prostej przez komórki z d > s. Wyrzeźbiona komórka jest połączona z brzegiem
-// wolną linią, więc flood też by ją osiągnął: objętość folii nigdy nie spada. Wynik znany z góry:
-// - kształty wypukłe (sfera, sześcian): to samo co flood,
-// - rura z otworem wzdłuż osi rzutu (Z albo izometrycznej (1, 1, 1)): otwór widać na wylot, χ = 0,
+// Błotko rzeźbione liniami na wylot (`carveView`) zamiast floodu: powietrze to tylko komórki na liniach z rodzin
+// CARVE_LINES, które przechodzą przez kratkę od brzegu do brzegu przez komórki z d > s, bez płytkiego kopania i
+// wygładzania (tu sama reguła linii). Wyrzeźbiona komórka jest połączona z brzegiem wolną linią, więc flood też by ją
+// osiągnął: objętość folii nigdy nie spada. Wynik znany z góry:
+// - kształty wypukłe (sfera, sześcian): prawie to samo co flood (objętość do 0.2 % większa: przy kuli zostają komórki, przez
+//   które żadna z CARVE_LINES linii nie przechodzi obok kuli),
+// - rura z otworem wzdłuż rodziny linii (Z albo przekątnej sześcianu (1, 1, 1)): otwór na wylot, χ = 0,
 // - dwie sfery ze szczeliną 2s + 0.08 wzdłuż X albo po przekątnej (1, 1, 1): szczelinę widać (z przodu;
-//   po przekątnej z ujęcia (−1, 1, −1), 70.5° od osi, linie mijają środki o 0.36·sin 70.5° = 0.339 > r + s),
+//   po przekątnej rodziną (−1, 1, −1), 70.5° od osi, linie mijają środki o 0.36·sin 70.5° = 0.339 > r + s),
 //   więc sfery zostają osobno, χ = 4,
-// - długa wąska rura (otwór r 0.15, długość 2) obrócona o 45° wokół Y: rzut wchodzi w otwór najwyżej na
-//   (2r − 2s)/tg θ wzdłuż osi (boki θ = 45°: 0.26, izometryczne θ = 35.3°: 0.37), więc środek otworu
-//   (1.26 długości) zapycha błotko: objętość rośnie co najmniej o π(r − s)²·1.26 = 0.067. Rzuty wchodzące
-//   skosem z obu końców mogą zostawić mostki błotka w poprzek otworu, więc χ tu nie jest ustalone,
+// - długa wąska rura (otwór r 0.15, długość 2) obrócona o 45° wokół Y: leży wzdłuż przekątnej ściany (1, 0, 1), więc
+//   otwór jest na wylot, χ = 0,
+// - ta sama rura wzdłuż (1, 0, 2) (26.6° od Z, 18.4° od (1, 0, 1)): żadna linia nie przechodzi przez otwór bez dotknięcia
+//   ścianki, więc otwór się zapycha: objętość rośnie co najmniej o π(r − s)²·1.26 = 0.067 (cały otwór to 0.106, przy
+//   wylotach linie mijające krawędź mogą zostawić trochę powietrza), χ tu nie jest ustalone,
 // - rura z wąskim otworem wzdłuż Z (wolna szerokość 2(r − s) = 0.013, przy h = 1.04 / (res − 8) od 0.7 komórki przy
 //   res 64 do 1.5 przy res 128): promień rzeźbienia idzie tylko przez komórki wolne z sąsiadami (`wide`), więc kanał
 //   węższy niż 2 komórki się zapycha, χ = 2; flood go zostawia (χ = 0),
@@ -30,7 +33,7 @@ interface Surface {
 
 async function surface(mesh: Mesh, res: number, skin: number, mud: "flood" | "views"): Promise<Surface> {
   const timing: Timing = new Map();
-  const { repairs } = await buildMud(timing, mesh, res, skin, { mud });
+  const { repairs } = await buildMud(timing, mesh, res, skin, { mud, carveDepth: 0, smooth: 0 });
   await buildSurface(timing, res);
   await run(timing, [
     ["measureMesh", (pass) => pass.run(p.measureMesh, { indirectBuffer: r.triDispatch })],
@@ -65,7 +68,8 @@ const cases: { name: string; mesh: Mesh; chi?: number; same?: boolean; extra?: n
   { name: "tube along 111", mesh: alongAxis(bore, [1, 1, 1]), chi: 0 },
   { name: "2sph gap X", mesh: twoSpheres(0.3, GAP, [1, 0, 0]), chi: 4 },
   { name: "2sph gap 111", mesh: twoSpheres(0.3, GAP, [1, 1, 1]), chi: 4 },
-  { name: "long tube 45°", mesh: alongAxis(tube(0.4, 0.15, 2), [1, 0, 1]), extra: HIDDEN_FILL },
+  { name: "long tube 45°", mesh: alongAxis(tube(0.4, 0.15, 2), [1, 0, 1]), chi: 0 },
+  { name: "long tube 27°", mesh: alongAxis(tube(0.4, 0.15, 2), [1, 0, 2]), extra: HIDDEN_FILL },
   { name: "narrow bore Z", mesh: tube(0.5, SKIN + 0.0065, 0.8), chi: 2 },
   { name: "medium bore Z", mesh: tube(0.5, SKIN + 0.037, 0.8), chi: 0 },
 ];
@@ -87,7 +91,7 @@ for (const { name, mesh, chi: want, same: identical, extra } of cases) {
         mud === "flood" ||
         ((want === undefined || chi === want) &&
           volume >= flood.volume - 1e-6 &&
-          (!identical || (s.vertCount === flood.vertCount && s.triCount === flood.triCount)) &&
+          (!identical || dv <= 0.2) &&
           (extra === undefined || volume - flood.volume >= extra));
       const ok = same && closed && expected;
       if (!ok) failures++;

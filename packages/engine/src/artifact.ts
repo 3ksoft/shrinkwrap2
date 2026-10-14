@@ -1,6 +1,6 @@
 import { Sandblaster } from "@sandblaster/core";
 import { shrinkwrapArtifact } from "./shrinkwrap.artifact.generated";
-import { ADAPT_LEVELS, BUFFER_LABELS, VIS_VIEWS, JUMP_STEPS, LIMITS, SHADER_NAMES, SYM_LEVELS, UNIFORM_STRIDE, type ShaderName } from "./layout";
+import { ADAPT_LEVELS, BUFFER_LABELS, CARVE_LINES, JUMP_STEPS, LIMITS, SHADER_NAMES, SYM_LEVELS, UNIFORM_STRIDE, type ShaderName } from "./layout";
 
 export function defineShrinkwrapFromArtifact() {
   const engine = Sandblaster.fromArtifact(shrinkwrapArtifact, {
@@ -27,7 +27,7 @@ export function defineShrinkwrapFromArtifact() {
       [BUFFER_LABELS.symPass]: { size: SYM_LEVELS.length * UNIFORM_STRIDE },
       [BUFFER_LABELS.jump]: { size: JUMP_STEPS.length * UNIFORM_STRIDE },
       [BUFFER_LABELS.adaptPass]: { size: ADAPT_LEVELS * UNIFORM_STRIDE },
-      [BUFFER_LABELS.carvePass]: { size: VIS_VIEWS.length * UNIFORM_STRIDE },
+      [BUFFER_LABELS.carvePass]: { size: 2 * CARVE_LINES * UNIFORM_STRIDE },
       [BUFFER_LABELS.triDispatch]: { usage: GPUBufferUsage.INDIRECT },
       [BUFFER_LABELS.triDraw]: { usage: GPUBufferUsage.INDIRECT },
       [BUFFER_LABELS.iteration]: { size: LIMITS.MAX_ITERATIONS * UNIFORM_STRIDE },

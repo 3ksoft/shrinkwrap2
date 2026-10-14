@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, COARSE, CARVE_WIDTH, PROBE_RAYS, PROBE_SLOTS, VIEW_CONE, VIS_VIEWS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -54,8 +54,8 @@ device.queue.writeBuffer(r.jump.gpu, 0, jumps);
 const adapt = new Uint32Array((ADAPT_LEVELS * UNIFORM_STRIDE) / 4);
 for (let l = 1; l <= ADAPT_LEVELS; l++) adapt[((l - 1) * UNIFORM_STRIDE) / 4] = l;
 device.queue.writeBuffer(r.adaptPass.gpu, 0, adapt);
-const carve = new Uint32Array((VIS_VIEWS.length * UNIFORM_STRIDE) / 4);
-VIS_VIEWS.forEach((_, k) => (carve[(k * UNIFORM_STRIDE) / 4] = k));
+const carve = new Uint32Array((2 * CARVE_LINES * UNIFORM_STRIDE) / 4);
+for (let k = 0; k < 2 * CARVE_LINES; k++) carve[(k * UNIFORM_STRIDE) / 4] = k;
 device.queue.writeBuffer(r.carvePass.gpu, 0, carve);
 const levels = new Float32Array((SYM_LEVELS.length * UNIFORM_STRIDE) / 4);
 SYM_LEVELS.forEach(({ thetaSpan, offsetSpan }, k) => levels.set([thetaSpan, offsetSpan], (k * UNIFORM_STRIDE) / 4));
@@ -67,14 +67,14 @@ device.queue.writeBuffer(r.iteration.gpu, 0, iterations);
 
 /**
  * Błotko wokół `mesh`: pole odległości i powietrze. `flood` puszcza powietrze z brzegu kratki dowolną
- * drogą do zbieżności, `views` rzeźbi je liniami prostymi z rzutów `VIS_VIEWS`.
+ * drogą do zbieżności, `views` rzeźbi je liniami na wylot z rodzin `CARVE_LINES`.
  */
 export async function buildMud(
   timing: Timing,
   mesh: Mesh,
   res: number,
   skin: number,
-  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, probes = false, coarse = false, grid }: { repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; probes?: boolean; coarse?: boolean; grid?: { h: number; origin: number } } = {},
+  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid }: { repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number } } = {},
 ): Promise<{ rounds: number; passes: number; repairs: number; h: number; origin: number }> {
   device.queue.writeBuffer(r.targetVerts.gpu, 0, new Float32Array(mesh.verts.flat()));
   device.queue.writeBuffer(r.targetTris.gpu, 0, new Uint32Array(mesh.tris.flat()));
@@ -85,13 +85,6 @@ export async function buildMud(
   const extent = hi - lo + 2 * skin;
   const h = grid?.h ?? extent / (res - 8);
   const origin = grid?.origin ?? lo - skin - 4 * h;
-  // Szablon zgrubny jak w GUI: to samo błotko z rzutów na kratce res / COARSE (ten sam początek, krok COARSE · h), potem
-  // jego powietrze do `coarseAir`; bez szablonu `coarseAir` z samych jedynek (wszystko dozwolone).
-  if (!grid) await run(timing, [["fillCoarse", (pass) => pass.run(p.fillCoarse, { workgroups: wideWorkgroups((LIMITS.MAX_GRID_RES / COARSE) ** 3) })]]);
-  if (coarse && mud === "views") {
-    await buildMud(timing, mesh, res / COARSE, skin, { repair, mud, probes, grid: { h: COARSE * h, origin } });
-    await run(timing, [["copyCoarse", (pass) => pass.run(p.copyCoarse, { workgroups: wideWorkgroups((res / COARSE) ** 3) })]]);
-  }
   r.params.write({
     gravity: [0, 0, 0],
     dt: 0,
@@ -108,6 +101,7 @@ export async function buildMud(
     viewCone: VIEW_CONE,
     adaptTolerance,
     pullOffset: PULL_OFFSET,
+    carveDepth,
   });
 
   const cells = Math.ceil(res / CELL_GROUP);
@@ -150,26 +144,33 @@ export async function buildMud(
   let repairs = 0;
   while (passes < 16) {
     passes++;
-    await run(timing, [["seedAir", (pass) => pass.run(p.seedAir, { workgroups: [cells, cells, cells] })]]);
-    if (mud === "views") {
+    // Linie na wylot liczą się raz; kolejne przebiegi naprawy tylko zabierają powietrze nowym ścianom (`dropAir`).
+    if (mud === "views" && passes > 1) await run(timing, [["dropAir", (pass) => pass.run(p.dropAir, { workgroups: [cells, cells, cells] })]]);
+    else await run(timing, [["seedAir", (pass) => pass.run(p.seedAir, { workgroups: [cells, cells, cells] })]]);
+    if (mud === "views" && passes === 1) {
       await run(
         timing,
-        VIS_VIEWS.map((_, k): [string, PassBody] => [
+        [["markWide", (pass) => pass.run(p.markWide, { workgroups: [cells, cells, cells] })] as [string, PassBody], ...Array.from({ length: CARVE_LINES }, (_, k): [string, PassBody] => [
           "carveView",
           (pass) => pass.run(p.carveView, { workgroups: [cells, cells, cells] }, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }),
+        ])],
+      );
+      if (carveDepth > 0) {
+        await run(
+          timing,
+          Array.from({ length: 2 * CARVE_LINES }, (_, k): [string, PassBody] => [
+            "carveShallow",
+            (pass) => pass.run(p.carveShallow, { workgroups: [cells, cells, cells] }, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } }),
+          ]),
+        );
+      }
+      await run(
+        timing,
+        Array.from({ length: smooth }).flatMap((): [string, PassBody][] => [
+          ["smoothAir", (pass) => pass.run(p.smoothAir, { workgroups: [cells, cells, cells] })],
+          ["commitAir", (pass) => pass.run(p.commitAir, { workgroups: [cells, cells, cells] })],
         ]),
       );
-      if (probes) {
-        // Sondy czytają najbliższy trójkąt komórki stopu (`nearTri`) i jego widoczność (`targetVisibility`, z testu).
-        await run(timing, [
-          ["splatNearest", (pass) => pass.run(p.splatNearest, { workgroups: wideWorkgroups(mesh.tris.length) })],
-        ]);
-        await run(timing, [
-          ["clearProbes", (pass) => pass.run(p.clearProbes, { workgroups: wideWorkgroups(PROBE_SLOTS) })],
-          ["seedProbes", (pass) => pass.run(p.seedProbes, { workgroups: [cells, cells, cells] })],
-          ["carveProbes", (pass) => pass.run(p.carveProbes, { workgroups: wideWorkgroups(PROBE_SLOTS * PROBE_RAYS) })],
-        ]);
-      }
       await run(
         timing,
         Array.from({ length: CARVE_WIDTH }, (_, k): [string, PassBody] => [

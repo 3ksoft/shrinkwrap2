@@ -14,9 +14,7 @@ import {
   CHECK_BINS,
   CHECK_BIN_ENTRIES,
   SCAN_GROUP,
-  VIS_VIEWS,
-  PROBE_SLOTS,
-  COARSE,
+  CARVE_LINES,
   ADAPT_LEVELS,
   JUMP_STEPS,
   LIMITS,
@@ -96,6 +94,8 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   });
   const dist = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.dist, count: cells });
   const air = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.air, count: cells });
+  const wideMask = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.wideMask, count: cells });
+  const airNext = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.airNext, count: cells });
   const partials = engine.buffer(engine.type("f32"), {
     label: BUFFER_LABELS.partials,
     count: 2 * MAX_PARTIALS,
@@ -130,11 +130,9 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     label: BUFFER_LABELS.adaptPass,
     size: ADAPT_LEVELS * UNIFORM_STRIDE,
   });
-  const coarseAir = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.coarseAir, count: (LIMITS.MAX_GRID_RES / COARSE) ** 3 });
-  const probeSlots = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.probeSlots, count: PROBE_SLOTS });
   const carvePass = engine.buffer(engine.type("CarvePass"), {
     label: BUFFER_LABELS.carvePass,
-    size: VIS_VIEWS.length * UNIFORM_STRIDE,
+    size: 2 * CARVE_LINES * UNIFORM_STRIDE,
   });
   const foilDist = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilDist, count: cells });
   const foilTri = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.foilTri, count: cells });
@@ -288,26 +286,29 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       air,
       mudStats,
     }, { size: line, includes: ["grid"] }),
+    smoothAir: program("smoothAir", { params: uniform(params), dist, skin: read(skin), air: read(air), airNext }, { size: cell, includes: ["grid", "carve"] }),
+    commitAir: program("commitAir", { params: uniform(params), airNext: read(airNext), air }, { size: cell, includes: ["grid"] }),
+    dropAir: program("dropAir", { params: uniform(params), dist, skin: read(skin), air }, { size: cell, includes: ["grid"] }),
+    markWide: program("markWide", { params: uniform(params), dist, skin: read(skin), wideMask }, { size: cell, includes: ["grid", "carve"] }),
     carveView: program("carveView", {
       params: uniform(params),
       carvePass: dynamic(carvePass, CARVE_BYTES),
-      dist,
-      skin: read(skin),
+      wideMask: read(wideMask),
       air,
-      coarseAir: read(coarseAir),
-    }, { size: cell, includes: ["grid", "visibility", "carve", "coarse"] }),
-    clearProbes: program("clearProbes", { probeSlots }, { params: wideParams }),
-    seedProbes: program("seedProbes", { params: uniform(params), dist, skin: read(skin), air: read(air), probeSlots }, { size: cell, includes: ["grid", "carve"] }),
-    carveProbes: program("carveProbes", { params: uniform(params), dist, skin: read(skin), air, probeSlots, nearTri, targetVisibility: read(targetVisibility), coarseAir: read(coarseAir) }, { params: wideParams, includes: ["grid", "carve", "probe", "coarse"] }),
-    fillCoarse: program("fillCoarse", { coarseAir }, { params: wideParams }),
-    copyCoarse: program("copyCoarse", { params: uniform(params), air: read(air), coarseAir }, { params: wideParams }),
+    }, { size: cell, includes: ["grid", "carveLines"] }),
+    carveShallow: program("carveShallow", {
+      params: uniform(params),
+      carvePass: dynamic(carvePass, CARVE_BYTES),
+      wideMask: read(wideMask),
+      air,
+    }, { size: cell, includes: ["grid", "carveLines"] }),
     widenAir: program("widenAir", {
       params: uniform(params),
       carvePass: dynamic(carvePass, CARVE_BYTES),
       dist,
       skin: read(skin),
       air,
-    }, { size: cell, includes: ["grid", "carve"] }),
+    }, { size: cell, includes: ["grid", "carve", "carveLines"] }),
     repairMud: program("repairMud", { params: uniform(params), dist, skin, air: read(air), mudStats }, {
       size: cell,
       includes: ["grid", "mesh"],
@@ -649,7 +650,17 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       pullDirScratch: read(pullDirScratch),
     }, { params: wideParams }),
     finishSimplify: program("finishSimplify", { counts, compactCounts: read(compactCounts), meshStats }),
-    markRepair: program("markRepair", { edgeTriCount, edgeTris: read(edgeTris), foilCheck, edgeFlip }, { params: wideParams }),
+    markRepair: program("markRepair", {
+      params: uniform(params),
+      verts: read(verts),
+      tris: read(tris),
+      edges: read(edges),
+      dist,
+      edgeTriCount,
+      edgeTris: read(edgeTris),
+      foilCheck,
+      edgeFlip,
+    }, { params: wideParams, includes: ["grid", "clearance"] }),
     proposeRepair: program("proposeRepair", {
       params: uniform(params),
       verts: read(verts),

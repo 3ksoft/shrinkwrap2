@@ -26,9 +26,11 @@ fn cellCrossings(c: vec3<u32>) -> vec4f {
         let ib = cellIndex(b);
         let da = bitcast<f32>(atomicLoad(&dist[ia])) - skin[ia];
         let db = bitcast<f32>(atomicLoad(&dist[ib])) - skin[ib];
-        // Bez zmiany znaku d − s na krawędzi przecięcie idzie w połowę: wypełnienie zakrytego daje ściany z
-        // d = s = ∞ (poza pasem), a rzeźbienie z rzutów zostawia błotko daleko od celu, z d > s po obu stronach.
-        let root = abs(da) < 1e30 && abs(db) < 1e30 && da * db <= 0.0 && da != db;
+        // Bez ścisłej zmiany znaku d − s na krawędzi przecięcie idzie w połowę: wypełnienie zakrytego daje ściany z
+        // d = s = ∞ (poza pasem), rzeźbienie z rzutów zostawia błotko daleko od celu, z d > s po obu stronach, a
+        // ściany z naprawy i wypełniania mają s = d, czyli 0 na próbce: z t = 0 wszystkie przecięcia przy niej
+        // lądowałyby na niej, a kilka komórek dualnych dostawałoby wierzchołek w tym samym punkcie (zaciśnięta folia).
+        let root = abs(da) < 1e30 && abs(db) < 1e30 && da * db < 0.0;
         sum += mix(cellCenter(a), cellCenter(b), select(0.5, clamp(da / (da - db), 0.0, 1.0), root));
         n += 1.0;
     }

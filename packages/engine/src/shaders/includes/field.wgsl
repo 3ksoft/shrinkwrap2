@@ -20,3 +20,14 @@ fn skinOffset(x: vec3f) -> f32 {
     }
     return clamp(e, -far, far);
 }
+
+/** Kierunek wzrostu pola d − s w x (różnice centralne o pół h), jednostkowy; 0, gdy pole jest tam płaskie (poza pasem). */
+fn fieldDirection(x: vec3f) -> vec3f {
+    let e = 0.5 * params.h;
+    let g = vec3f(
+        skinOffset(x + vec3f(e, 0.0, 0.0)) - skinOffset(x - vec3f(e, 0.0, 0.0)),
+        skinOffset(x + vec3f(0.0, e, 0.0)) - skinOffset(x - vec3f(0.0, e, 0.0)),
+        skinOffset(x + vec3f(0.0, 0.0, e)) - skinOffset(x - vec3f(0.0, 0.0, e)),
+    );
+    return select(vec3f(0.0), normalize(g), dot(g, g) > 1e-12);
+}
