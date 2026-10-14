@@ -14,12 +14,15 @@
  *    siatki do tekstury celu w tym samym rzucie (`renderTexture`) mówi, gdzie co leży na modelu. FLOW_ROUNDS rund:
  *    przepływ uśredniony z odbiciem względem osi symetrii sylwetki celu i rozmyty (`regularizeFlow`), potem ten sam PBD
  *    z wierzchołkami wnętrza ciągniętymi do punktu z przepływu (tylko ważny), brzeg dalej do sylwetki,
+ *    domyślnie razem z przepływem z głębi (`--flow=both`; `texture` albo `depth` samo jedno): głębia obrazu (Depth Pro)
+ *    dopasowana płaszczyzną do głębi celu w rzucie, z obu sam szczegół (głębia minus rozmycie DEPTH_DETAIL), cieniowanie
+ *    trzema światłami i ten sam `flow.py`; gdzie oba przepływy ważne, średnia (`combineFlows`),
  * 5. wypiekanie: odkształcona siatka z UV z pozycji przed odkształceniem rysuje obraz i głębię od nowa →
  *    `<model>_aligned.png`, `<model>_aligned_depth.bin`; `sheet.json` wskazuje na nie, oryginały w `alignedFrom`,
  * 6. barwa (bez `--silhouette`, `tone.ts`): niskie częstotliwości OKLab wypieczonego obrazu z tekstury celu w rzucie,
  *    brzeg w barwie wnętrza.
  *
- *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb [--silhouette]
+ *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb [--silhouette] [--flow=texture|depth|both]
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -51,6 +54,10 @@ const FLOW_ROUNDS = 3;
 const FLOW_SIGMA = 6;
 const SYMMETRY_SEARCH = 30;
 const FLOW_PROJECT = "~/Projects/laboratorium/ml-depth-pro";
+/** Rozmycie głębi przed cieniowaniem w przepływie z głębi (px siatki pracy): Depth Pro ma prążki o okresie kilku pikseli. */
+const DEPTH_SIGMA = 1.5;
+/** Rozmycie odjęte od głębi przed cieniowaniem (px siatki pracy): przepływ z głębi ma się trzymać szczegółu, nie kształtu ciała. */
+const DEPTH_DETAIL = 12;
 
 /** Trójkąty pokrywające środki pikseli w masce `out` (`w`×`h`, wartość 1). */
 export function rasterize(points: Vec2[], indices: ArrayLike<number>, w: number, h: number, out: Uint8Array) {
@@ -253,6 +260,149 @@ export function renderTexture(points: Vec2[], toward: ArrayLike<number>, indices
   return out;
 }
 
+/** Głębia celu w rzucie (`toward`, bliżej = więcej; bliższy wygrywa) w siatce `w`×`h`; poza celem NaN. */
+export function renderDepth(points: Vec2[], toward: ArrayLike<number>, indices: ArrayLike<number>, w: number, h: number) {
+  const depth = new Float32Array(w * h).fill(Number.NaN);
+  for (let t = 0; t < indices.length; t += 3) {
+    const ids = [indices[t]!, indices[t + 1]!, indices[t + 2]!];
+    const [a, b, c] = ids.map((i) => points[i]!) as [Vec2, Vec2, Vec2];
+    const area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    if (Math.abs(area) < 1e-12) continue;
+    const [x0, x1] = [Math.max(0, Math.floor(Math.min(a.x, b.x, c.x))), Math.min(w - 1, Math.ceil(Math.max(a.x, b.x, c.x)))];
+    const [y0, y1] = [Math.max(0, Math.floor(Math.min(a.y, b.y, c.y))), Math.min(h - 1, Math.ceil(Math.max(a.y, b.y, c.y)))];
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const [px, py] = [x + 0.5, y + 0.5];
+        const wa = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+        const wb = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+        const wc = 1 - wa - wb;
+        if (wa < 0 || wb < 0 || wc < 0) continue;
+        const k = y * w + x;
+        const z = wa * toward[ids[0]!]! + wb * toward[ids[1]!]! + wc * toward[ids[2]!]!;
+        if (!(z <= depth[k]!)) depth[k] = z;
+      }
+    }
+  }
+  return depth;
+}
+
+/** Rozmycie gaussem `sigma` px (trzy przebiegi pudełka) pola z NaN poza dziedziną: średnia ważona po ważnych. */
+export function blurValid(values: Float32Array, w: number, h: number, sigma: number) {
+  const plane = w * h;
+  const r = Math.max(1, Math.round(sigma));
+  let a = values.map((v) => (Number.isNaN(v) ? 0 : v));
+  let c = values.map((v) => (Number.isNaN(v) ? 0 : 1));
+  const box = (src: Float32Array) => {
+    const tmp = new Float32Array(plane), dst = new Float32Array(plane);
+    for (let y = 0; y < h; y++) { let acc = 0; for (let x = -r; x <= r; x++) acc += src[y * w + Math.min(w - 1, Math.max(0, x))]!; for (let x = 0; x < w; x++) { tmp[y * w + x] = acc / (2 * r + 1); acc += src[y * w + Math.min(w - 1, x + r + 1)]! - src[y * w + Math.max(0, x - r)]!; } }
+    for (let x = 0; x < w; x++) { let acc = 0; for (let y = -r; y <= r; y++) acc += tmp[Math.min(h - 1, Math.max(0, y)) * w + x]!; for (let y = 0; y < h; y++) { dst[y * w + x] = acc / (2 * r + 1); acc += tmp[Math.min(h - 1, y + r + 1) * w + x]! - tmp[Math.max(0, y - r) * w + x]!; } }
+    return dst;
+  };
+  for (let p = 0; p < 3; p++) [a, c] = [box(a), box(c)];
+  return values.map((v, k) => (Number.isNaN(v) || c[k]! < 1e-6 ? Number.NaN : a[k]! / c[k]!));
+}
+
+/**
+ * Głębia obrazu `d` dopasowana do głębi celu `t` (oba NaN poza dziedziną, siatka `w`×`h`): t ≈ a · d + b + c · x + e · y,
+ * najmniejsze kwadraty, potem jeszcze raz bez próbek dalej niż 3 · MAD (przesłaniacze, brzegi). Nachylenie usuwa
+ * pochylenie głębi Depth Pro względem modelu, którego sama skala z przesunięciem nie łapała (cieniowanie obrazu wychodziło
+ * w jednym odcieniu). Zwraca dopasowaną głębię obrazu i medianę |reszty|.
+ */
+export function fitDepth(d: Float32Array, t: Float32Array, w: number) {
+  const ids: number[] = [];
+  for (let k = 0; k < d.length; k++) if (!Number.isNaN(d[k]!) && !Number.isNaN(t[k]!)) ids.push(k);
+  const row = (k: number) => [d[k]!, 1, (k % w) / w, Math.floor(k / w) / w];
+  const solve = (use: number[]) => {
+    const A = Array.from({ length: 4 }, () => new Float64Array(5));
+    for (const k of use) {
+      const r = row(k);
+      for (let i = 0; i < 4; i++) { for (let j = 0; j < 4; j++) A[i]![j]! += r[i]! * r[j]!; A[i]![4]! += r[i]! * t[k]!; }
+    }
+    for (let i = 0; i < 4; i++) {
+      let p = i;
+      for (let r = i + 1; r < 4; r++) if (Math.abs(A[r]![i]!) > Math.abs(A[p]![i]!)) p = r;
+      [A[i], A[p]] = [A[p]!, A[i]!];
+      for (let r = 0; r < 4; r++) {
+        if (r === i || Math.abs(A[i]![i]!) < 1e-30) continue;
+        const f = A[r]![i]! / A[i]![i]!;
+        for (let c = i; c < 5; c++) A[r]![c]! -= f * A[i]![c]!;
+      }
+    }
+    return A.map((r, i) => r[4]! / (Math.abs(r[i]!) < 1e-30 ? 1 : r[i]!));
+  };
+  const apply = (p: number[], k: number) => row(k).reduce((s, v, i) => s + v * p[i]!, 0);
+  let p = solve(ids);
+  const mad = ids.map((k) => Math.abs(t[k]! - apply(p, k))).sort((x, y) => x - y)[ids.length >> 1] ?? 0;
+  p = solve(ids.filter((k) => Math.abs(t[k]! - apply(p, k)) <= 3 * mad + 1e-9));
+  const fitted = d.map((v, k) => (Number.isNaN(v) ? Number.NaN : apply(p, k)));
+  const median = ids.map((k) => Math.abs(t[k]! - fitted[k]!)).sort((x, y) => x - y)[ids.length >> 1] ?? 0;
+  return { fitted, median };
+}
+
+/** Szczegół głębi: głębia minus jej rozmycie DEPTH_DETAIL px (duży kształt ciała, w którym Depth Pro i Trellis się różnią). */
+const detail = (depth: Float32Array, w: number, h: number) => {
+  const coarse = blurValid(depth, w, h, DEPTH_DETAIL);
+  return depth.map((v, k) => v - coarse[k]!);
+};
+
+/**
+ * Cieniowanie głębi (w pikselach siatki, bliżej = więcej; NaN poza dziedziną) jako RGBA: normalne z różnic centralnych
+ * (przy brzegu jednostronnych), w kanałach R, G, B światło z lewej góry, z prawej góry i z dołu, alfa 255 na dziedzinie.
+ * Trzy światła zamiast jednego: RAFT dostaje relief we wszystkich kierunkach, a nie tylko w jednym.
+ */
+export function shadeDepth(depth: Float32Array, w: number, h: number) {
+  const lights = [[-0.5, -0.5, 0.7], [0.5, -0.5, 0.7], [0, 0.6, 0.8]].map((l) => { const n = Math.hypot(l[0]!, l[1]!, l[2]!); return l.map((v) => v / n); });
+  const out = new Uint8Array(w * h * 4);
+  const at = (x: number, y: number) => (x < 0 || y < 0 || x >= w || y >= h ? Number.NaN : depth[y * w + x]!);
+  const diff = (m: number, c: number, p: number) => (!Number.isNaN(m) && !Number.isNaN(p) ? (p - m) / 2 : !Number.isNaN(p) ? p - c : !Number.isNaN(m) ? c - m : 0);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const c = at(x, y);
+      if (Number.isNaN(c)) continue;
+      // Obraz ma y w dół, a głębia rośnie ku kamerze: normalna (−∂z/∂x, ∂z/∂y, 1) w układzie z y w górę na ekranie.
+      const gx = diff(at(x - 1, y), c, at(x + 1, y));
+      const gy = diff(at(x, y - 1), c, at(x, y + 1));
+      const n = Math.hypot(gx, gy, 1);
+      const normal = [-gx / n, gy / n, 1 / n];
+      const k = 4 * (y * w + x);
+      for (let ch = 0; ch < 3; ch++) out[k + ch] = Math.round(255 * Math.max(0, lights[ch]![0]! * normal[0]! - lights[ch]![1]! * normal[1]! + lights[ch]![2]! * normal[2]!));
+      out[k + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * Przepływ z głębi: głębia obrazu wypieczona z bieżącej siatki (`values`, `dw`×`dh`, uint16: bliżej więcej) do głębi celu
+ * w rzucie (`target`, w pikselach siatki pracy), po prostej `fitDepth` i rozmyciu DEPTH_SIGMA (prążki Depth Pro), jako para
+ * obrazów cieniowania do `flow.py`. Statystyki niezgodności: mediana |reszty| prostej w pikselach.
+ */
+export function depthFlow(aligned: Aligned, w: number, h: number, values: Float32Array, dw: number, dh: number, target: Float32Array) {
+  const baked = bake(aligned, w, h, values, dw, dh, 1, w, h, [Number.NaN]);
+  const fit = fitDepth(blurValid(baked, w, h, DEPTH_SIGMA), blurValid(target, w, h, DEPTH_SIGMA), w);
+  // Do przepływu sam szczegół (gogle, klapy, plakietka), z amplitudą obrazu wyrównaną do celu na wspólnej dziedzinie.
+  const [di, dt] = [detail(fit.fitted, w, h), detail(blurValid(target, w, h, DEPTH_SIGMA), w, h)];
+  let [si, st] = [0, 0];
+  for (let k = 0; k < di.length; k++) if (!Number.isNaN(di[k]!) && !Number.isNaN(dt[k]!)) { si += di[k]! ** 2; st += dt[k]! ** 2; }
+  const gain = Math.sqrt(st / Math.max(si, 1e-12));
+  const result = opticalFlow(shadeDepth(di.map((v) => v * gain), w, h), shadeDepth(dt, w, h), w, h);
+  return { ...result, mismatch: fit.median };
+}
+
+/** Średnia dwóch przepływów float32 [3, h, w] tam, gdzie oba ważne; gdzie jeden, ten jeden. */
+export function combineFlows(a: Float32Array, b: Float32Array, plane: number) {
+  const out = new Float32Array(3 * plane);
+  for (let k = 0; k < plane; k++) {
+    const [va, vb] = [a[2 * plane + k]! > 0.5, b[2 * plane + k]! > 0.5];
+    const n = (va ? 1 : 0) + (vb ? 1 : 0);
+    if (!n) continue;
+    out[k] = ((va ? a[k]! : 0) + (vb ? b[k]! : 0)) / n;
+    out[plane + k] = ((va ? a[plane + k]! : 0) + (vb ? b[plane + k]! : 0)) / n;
+    out[2 * plane + k] = 1;
+  }
+  return out;
+}
+
 export interface FlowStats { valid: number; median: number; p95: number; scale: number }
 
 /** `flow.py` na dwóch obrazach RGBA `w`×`h`: przepływ float32 [3, h, w] i jego statystyki. */
@@ -340,14 +490,34 @@ export function regularizeFlow(flow: Float32Array, w: number, h: number, axis: n
  * (`rendered`, RGBA `w`×`h`), potem `alignMesh` z `refine`. `log` dostaje statystyki przepływu przed każdą
  * rundą i po ostatniej (runda FLOW_ROUNDS to przepływ resztkowy).
  */
-export function refineByFlow(imageMask: Uint8Array, targetMask: Uint8Array, w: number, h: number, aligned: Aligned, rgba: Float32Array, W: number, H: number, rendered: Uint8Array, log: (round: number, a: Aligned, stats: FlowStats) => void, axis: number | null = null) {
+export function refineByFlow(
+  imageMask: Uint8Array,
+  targetMask: Uint8Array,
+  w: number,
+  h: number,
+  aligned: Aligned,
+  rgba: Float32Array,
+  W: number,
+  H: number,
+  rendered: Uint8Array,
+  log: (round: number, a: Aligned, stats: FlowStats, depth?: DepthStats) => void,
+  axis: number | null = null,
+  depth?: (a: Aligned) => { flow: Float32Array; stats: FlowStats; mismatch: number },
+  mode: FlowMode = "texture",
+) {
   for (let round = 0; ; round++) {
-    const { flow, stats } = opticalFlow(bakeRgba(aligned, w, h, rgba, W, H), rendered, w, h);
-    log(round, aligned, stats);
+    const texture = mode !== "depth" ? opticalFlow(bakeRgba(aligned, w, h, rgba, W, H), rendered, w, h) : undefined;
+    const relief = mode !== "texture" && depth ? depth(aligned) : undefined;
+    const flow = texture && relief ? combineFlows(texture.flow, relief.flow, w * h) : (texture ?? relief)!.flow;
+    log(round, aligned, (texture ?? relief)!.stats, relief ? { ...relief.stats, mismatch: relief.mismatch } : undefined);
     if (round === FLOW_ROUNDS) return aligned;
     aligned = alignMesh(imageMask, targetMask, w, h, { start: aligned, flow: regularizeFlow(flow, w, h, axis, FLOW_SIGMA) });
   }
 }
+
+/** Źródło przepływu wnętrza: tekstura celu w rzucie, cieniowanie głębi celu i obrazu albo oba (średnia, gdzie oba ważne). */
+export type FlowMode = "texture" | "depth" | "both";
+export interface DepthStats extends FlowStats { mismatch: number }
 
 /** Siatka wypieczona do RGBA 8 bit w siatce pracy. */
 export const bakeRgba = (aligned: Aligned, w: number, h: number, rgba: Float32Array, W: number, H: number) =>
@@ -399,6 +569,10 @@ export function bake(aligned: Aligned, w: number, h: number, source: Float32Arra
 if (import.meta.main) {
   const [specPath, modelPath] = process.argv.slice(2).filter((a) => !a.startsWith("--"));
   const silhouetteOnly = process.argv.includes("--silhouette");
+  // Domyślnie oba przepływy (tekstura i głębia), bez głębi w sheet.json sama tekstura.
+  const flowArg = process.argv.find((a) => a.startsWith("--flow="))?.slice(7) as FlowMode | undefined;
+  if (flowArg && !["texture", "depth", "both"].includes(flowArg)) throw new Error("--flow=texture|depth|both");
+  const flowMode: FlowMode = flowArg ?? "both";
   if (!specPath || !modelPath) throw new Error("podaj sheet.json i model");
   const dir = dirname(specPath);
   const spec = JSON.parse(readFileSync(specPath, "utf8")) as SheetSpec & { alignedFrom?: { image: string; depth?: string } };
@@ -432,6 +606,9 @@ if (import.meta.main) {
   report("po sylwetce", aligned, started);
   const rgba = Float32Array.from(new Uint8Array(run(join(dir, sourceImage), "-depth", "8", "rgba:-")));
 
+  // Głębia ku kamerze w jednostkach modelu (bliżej więcej).
+  const toward = Float32Array.from({ length: model.positions.length / 3 }, (_, i) =>
+    -(model.positions[3 * i]! * view.forward[0] + model.positions[3 * i + 1]! * view.forward[1] + model.positions[3 * i + 2]! * view.forward[2]));
   // Wnętrze: szwy, mankiety i pasek leżą na modelu gdzie indziej niż na obrazie, a sylwetka tego nie widzi. Tekstura
   // Trellisa powstała z tego obrazu, więc przepływ obrazu do niej w tym samym rzucie mówi, gdzie co leży na modelu.
   let rendered: Uint8Array | undefined;
@@ -439,16 +616,27 @@ if (import.meta.main) {
     const ext = model.texture.mimeType.split("/")[1]!;
     const [tw, th] = Bun.spawnSync([MAGICK, "identify", "-format", "%w %h", `${ext}:-`], { stdin: model.texture.bytes }).stdout.toString().split(" ").map(Number) as [number, number];
     const texture = new Uint8Array(Bun.spawnSync([MAGICK, `${ext}:-`, "-depth", "8", "rgb:-"], { stdin: model.texture.bytes }).stdout);
-    const toward = Float32Array.from({ length: model.positions.length / 3 }, (_, i) =>
-      -(model.positions[3 * i]! * view.forward[0] + model.positions[3 * i + 1]! * view.forward[1] + model.positions[3 * i + 2]! * view.forward[2]));
     rendered = renderTexture(targetPoints, toward, model.indices, model.uvs, texture, tw, th, w, h);
+    // Przepływ z głębi (`--flow=depth|both`): głębia obrazu (Depth Pro albo Depth Anything z `sheet.json`) do głębi celu w
+    // rzucie, obie w pikselach siatki pracy.
+    let depthSource: ((a: Aligned) => ReturnType<typeof depthFlow>) | undefined;
+    const mode: FlowMode = spec.depth && sourceDepth ? flowMode : flowArg ?? "texture";
+    if (mode !== "texture" && spec.depth && sourceDepth) {
+      const { width: dw, height: dh } = spec.depth;
+      const values = Float32Array.from(new Uint16Array(readFileSync(join(dir, sourceDepth)).buffer));
+      const pixels = view.scale * kx;
+      const target = renderDepth(targetPoints, toward.map((v) => v * pixels), model.indices, w, h);
+      depthSource = (a) => depthFlow(a, w, h, values, dw, dh, target);
+      console.log(`przepływ: ${mode}, głębia obrazu ${sourceDepth} (${dw}×${dh})`);
+    } else if (mode !== "texture") throw new Error("--flow=depth|both wymaga głębi w sheet.json");
     const axis = symmetryAxis(targetMask, w, h);
     console.log(`oś symetrii sylwetki celu: kolumna ${axis?.toFixed(1) ?? "-"} z ${w}`);
-    aligned = refineByFlow(imageMask, targetMask, w, h, aligned, rgba, W, H, rendered, (round, a, stats) => {
+    aligned = refineByFlow(imageMask, targetMask, w, h, aligned, rgba, W, H, rendered, (round, a, stats, depth) => {
       if (round > 0) report(`po rundzie ${round} (${a.pulled} wierzchołków wnętrza)`, a, started);
-      console.log(`${round < FLOW_ROUNDS ? "" : "reszta: "}${formatFlow(stats)}`);
+      const relief = depth ? ` · głębia: niezgodność mediana ${depth.mismatch.toFixed(2)} px, przepływ mediana ${depth.median.toFixed(2)} px, p95 ${depth.p95.toFixed(2)} px (ważny na ${(100 * depth.valid).toFixed(0)} %)` : "";
+      console.log(`${round < FLOW_ROUNDS ? "" : "reszta: "}${mode === "depth" ? "" : formatFlow(stats)}${relief}`);
       started = performance.now();
-    }, axis);
+    }, axis, depthSource, mode);
   }
 
   // Nazwy od modelu: ten sam obraz wyrównuje się inaczej do każdego modelu (TRELLIS.2, Pixal3D).

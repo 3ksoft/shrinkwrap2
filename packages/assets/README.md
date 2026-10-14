@@ -18,8 +18,8 @@ bun test/tone.ts                                # barwa z tekstury na dysku o zn
 4. Trellis (TRELLIS.2, trellis.cpp 0.5.3); Pixal3D wypadał gorzej;
 5. `albedo.py`: obraz bez światła (Marigold IID, `--albedo hunyuan` albo `none`; model w swojej siatce, do obrazu idzie gładki iloraz jasności; uv i GPU jak Depth Pro, diffusers przez `--with`, wagi w ~/Models/marigold i ~/Models/hunyuan3d-delight) → `front_up_albedo.png`;
 6. `sheet-spec.ts`: opis rzutu dla GUI na obrazie bez światła (`<id>.sheet.json`);
-7. `depth.ts`: głębia względna obrazu ze światłem (Depth Anything V2 Small) → `front_up_depth.bin`;
-8. `align.ts`: obraz i głębia zgięte do sylwetki modelu (`mesh2d.ts`), a wnętrze do tekstury Trellisa w tym samym rzucie przepływem optycznym (`flow.py`, RAFT z torchvision, uv i GPU jak Depth Pro, wagi w ~/Models/raft), na końcu niskie częstotliwości barwy OKLab z tej tekstury (`tone.ts`) → `<id>_aligned.png`.
+7. `depth-pro.py`: głębia obrazu ze światłem (Apple Depth Pro, 1536 px, uv i GPU w ~/Projects/laboratorium/ml-depth-pro) → `front_up_depthpro.bin`; ma prążki o okresie kilku pikseli, więc `align.ts` ją rozmywa; `depth.ts` (Depth Anything V2 Small) dawał rozmytą głębię z otoczką w tło;
+8. `align.ts`: obraz i głębia zgięte do sylwetki modelu (`mesh2d.ts`), a wnętrze do tekstury Trellisa w tym samym rzucie przepływem optycznym i do głębi modelu (szczegół cieniowania Depth Pro wobec modelu, `--flow=both` domyślnie) (`flow.py`, RAFT z torchvision, uv i GPU jak Depth Pro, wagi w ~/Models/raft), na końcu niskie częstotliwości barwy OKLab z tej tekstury (`tone.ts`) → `<id>_aligned.png`.
 
 `albedo-compare.ts` zestawia obrazy z teksturą Trellisa w rzucie. Liczby w README repozytorium (sekcja Albedo i barwa obrazu rzutu).
 

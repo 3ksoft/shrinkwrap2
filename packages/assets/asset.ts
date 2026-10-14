@@ -13,7 +13,7 @@
  * 6. obraz rzutów bez światła (`albedo.py`, `--albedo marigold` domyślnie, `hunyuan` albo `none`) → `<obraz>_albedo.png`,
  * 7. opis rzutów dla GUI (`sheet-spec.ts`) na obrazie z kroku 6 → `<name>.sheet.json`: przy `front` jeden rzut z ujęcia
  *    po upscale (resztę koloru folii GUI bierze z tekstury celu), przy `34` arkusz.
- * 8. głębia względna obrazu rzutów ze światłem (`depth.ts`, Depth Anything V2 Small) → `<obraz>_depth.bin`, wpis `depth` w
+ * 8. głębia obrazu rzutów ze światłem (`depth-pro.py`, Apple Depth Pro, 1536 px) → `<obraz>_depthpro.bin`, wpis `depth` w
  *    `<name>.sheet.json`.
  * 9. obraz i głębia zgięte do sylwetki modelu w rzucie, wnętrze do jego tekstury, a niskie częstotliwości barwy z tekstury
  *    (`align.ts`, `tone.ts`) → `<name>_aligned.png`, `<name>_aligned_depth.bin`.
@@ -23,6 +23,7 @@
  *   bun asset.ts --id patrolman --view 34
  *   bun asset.ts --id patrolman --trellis pixal3d --fov 20
  *   bun asset.ts --name policewoman --subject out/obraz.subject.json
+ *   bun asset.ts --name patrolman2 --id patrolman --image ~/Pictures/Generated/obraz.png   # gotowe ujęcie, bez upscale
  */
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -63,6 +64,7 @@ const { values } = parseArgs({
     trellis: { type: "string", default: "trellis2" },
     fov: { type: "string", default: "20" },
     albedo: { type: "string", default: "marigold" },
+    image: { type: "string" },
   },
 });
 const id = values.name ?? values.id!;
@@ -92,6 +94,13 @@ async function step(file: string, label: string, run: () => Promise<void> | void
 const view = join(out, `${shot}.png`);
 const raw = join(out, `${shot}_raw.png`);
 await step(view, `ujęcie ${shot}`, async () => {
+  if (values.image) {
+    // Gotowe ujęcie z zewnątrz (już w rozdzielczości po upscale): bez generowania, tylko kopia bez alfy.
+    magick(values.image, view);
+    magick(view, "-alpha", "off", raw);
+    writeFileSync(join(out, `${shot}.json`), JSON.stringify({ image: values.image }, null, 2));
+    return;
+  }
   const [width, height] = size(values.size!);
   const prompt = renderPrompt({ style: SLAN_STYLE, subject, rendering });
   const result = await generate({ model: "qwen-image-2.1", prompt, width, height, seed, cfgScale: cfg, output: view, maxVram: 8, vaeTiling: false });
@@ -106,8 +115,10 @@ await step(view, `ujęcie ${shot}`, async () => {
 
 const up = join(out, `${shot}_up.png`);
 await step(up, "upscale", async () => {
-  // ESRGAN zwraca RGB, więc upscale dostaje surowe ujęcie z tłem i tło wycina się dopiero po nim.
-  await upscale({ input: raw, output: up, model: UPSCALER });
+  // ESRGAN zwraca RGB, więc upscale dostaje surowe ujęcie z tłem i tło wycina się dopiero po nim. Gotowe ujęcie
+  // (`--image`) jest już w dużej rozdzielczości: tylko wycięcie tła.
+  if (values.image) magick(raw, up);
+  else await upscale({ input: raw, output: up, model: UPSCALER });
   if (matte === "chroma") {
     chromaKey(up);
     dropSpecks(up);
@@ -177,12 +188,13 @@ await step(spec, "opis rzutów", () => {
   if (proc.exitCode !== 0) throw new Error(`sheet-spec: ${proc.stderr.toString()}`);
 });
 
-// Głębia względna obrazu rzutów (depth.ts) w tej samej siatce co obraz; GUI porównuje ją z głębią folii i nie
-// rzutuje tam, gdzie się nie zgadzają (pasmo włosów na obrazie przed czołem, którego model nie ma).
-const depth = join(out, `${basename(sheetImage, ".png")}_depth.bin`);
+// Głębia obrazu rzutów z Depth Pro (depth-pro.py, 1536 px na dłuższym boku, w tej samej siatce co obraz); GUI porównuje ją
+// z głębią folii i nie rzutuje tam, gdzie się nie zgadzają (pasmo włosów na obrazie przed czołem, którego model nie ma),
+// a align.ts dopasowuje obraz także przepływem z głębi. Depth Anything (depth.ts) dawał rozmytą głębię z otoczką w tło.
+const depth = join(out, `${basename(sheetImage, ".png")}_depthpro.bin`);
 let depthInfo: { file: string; width: number; height: number } | undefined;
 await step(depth, "głębia", () => {
-  const proc = Bun.spawnSync(["bun", join(import.meta.dir, "depth.ts"), sheetImage, depth]);
+  const proc = Bun.spawnSync(["uv", "run", "-q", "--project", ML_PROJECT, "python", join(import.meta.dir, "depth-pro.py"), sheetImage, depth, "1536"]);
   if (proc.exitCode !== 0) throw new Error(`depth: ${proc.stderr.toString()}`);
   depthInfo = JSON.parse(proc.stdout.toString().trim().split("\n").pop()!);
 });
