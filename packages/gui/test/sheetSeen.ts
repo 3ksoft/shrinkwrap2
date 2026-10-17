@@ -60,7 +60,7 @@ const color = sw.device.createTexture({ size: [RENDER, RENDER], format: "rgba8un
 renderer.view.active = "foil";
 renderer.view.target = "hidden";
 renderer.view.foil = "depth";
-const view = { right: [1, 0, 0] as Vec3, scale: SCALE, forward: [0, 0, -1] as Vec3, enabled: 1, pixel: [SIZE / 2, SIZE / 2] as [number, number], plane: [0, 0] as [number, number], depth: 0, distance: 0 };
+const view = { right: [1, 0, 0] as Vec3, scale: SCALE, forward: [0, 0, -1] as Vec3, enabled: 1, pixel: [SIZE / 2, SIZE / 2] as [number, number], plane: [0, 0] as [number, number], up: [0, 1, 0] as Vec3, depth: 0, distance: 0 };
 
 async function load(target: ReturnType<typeof mesh>, silhouette: number) {
   sw.loadTarget(target);

@@ -13,7 +13,7 @@ import { padAtlas, unwrapFoil } from "./atlas";
 import { encodeGlb } from "./glbExport";
 import { Renderer } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
-import { registerSheet, type SheetSpec } from "./sheet";
+import { fitSheetPose, registerSheet, type SheetSpec, type SheetViewRecord } from "./sheet";
 import { createActions, createUi, DISPLAYS, OBJECTS, POINTER_HINTS, SELECT_MODES } from "./ui";
 
 type ModelEntry = { set: string; name: string; format: string; url: string; sizeMb: number };
@@ -110,6 +110,35 @@ const sheetOriginal = ref(false);
 const depthAware = ref(true);
 watch(depthAware, (value) => renderer?.setDepthAware(value));
 const sheetLarge = ref(false);
+/** Poza rzutu z frontu dopasowana do sylwetki obrazu (`fitSheetPose`) zamiast rejestracji z obwiedni. */
+const fitPose = ref(false);
+const poseInfo = ref("");
+/** Wejście dopasowania pozy bieżącego arkusza i jego wynik (liczony raz na arkusz). */
+let sheetPose: { base: SheetViewRecord[]; mesh: TargetMesh; bitmap: ImageBitmap; focal: number; fitted: SheetViewRecord[] | null } | null = null;
+async function applyPose() {
+  const state = sheetPose;
+  if (!state || !renderer) return;
+  if (!fitPose.value) {
+    renderer.setSheetViews(state.base);
+    return;
+  }
+  if (!state.fitted) {
+    poseInfo.value = "fitting pose…";
+    const canvas = new OffscreenCanvas(state.bitmap.width, state.bitmap.height);
+    const context = canvas.getContext("2d")!;
+    context.drawImage(state.bitmap, 0, 0);
+    const rgba = context.getImageData(0, 0, canvas.width, canvas.height).data;
+    const alpha = new Uint8Array(canvas.width * canvas.height);
+    for (let i = 0; i < alpha.length; i++) alpha[i] = rgba[4 * i + 3]!;
+    const fit = await fitSheetPose(state.mesh.positions, state.mesh.indices, state.base[0]!, { width: canvas.width, height: canvas.height, data: alpha }, state.focal);
+    if (sheetPose !== state) return;
+    state.fitted = [fit.view, ...state.base.slice(1)];
+    const { yaw, pitch, roll } = fit.pose;
+    poseInfo.value = `pitch ${pitch.toFixed(1)}° · yaw ${yaw.toFixed(1)}° · roll ${roll.toFixed(1)}°${state.focal > 0 ? " · perspective" : ""} · IoU ${(100 * fit.iouBefore).toFixed(1)} → ${(100 * fit.iou).toFixed(1)} %`;
+  }
+  if (fitPose.value) renderer.setSheetViews(state.fitted);
+}
+watch(fitPose, () => void applyPose());
 /** Tryby wyświetlania aktywnego obiektu; sheet i depth tylko z wgranym arkuszem. */
 const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
 const foil = ref<FoilStats | null>(null);
@@ -169,6 +198,8 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   if (sheetPreview.value) URL.revokeObjectURL(sheetPreview.value.image);
   sheetPreview.value = null;
   renderer?.setSheet(null);
+  sheetPose = null;
+  poseInfo.value = "";
   if (!url || !renderer) return;
   const specUrl = url.replace(/\.(glb|ply)$/i, ".sheet.json");
   const response = await fetch(specUrl).catch(() => null);
@@ -182,7 +213,13 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
     ? { ...spec.depth, data: Float32Array.from(new Uint16Array(await (await fetch(new URL(spec.depth.file, base))).arrayBuffer()), (v) => v / 65535) }
     : undefined;
   const bitmap = await createImageBitmap(blob);
-  renderer.setSheet({ image: bitmap, views: registerSheet(mesh.positions, spec), ...(depth ? { depth } : {}) });
+  const views = registerSheet(mesh.positions, spec);
+  renderer.setSheet({ image: bitmap, views, ...(depth ? { depth } : {}) });
+  // Ogniskowa z Depth Pro (px obrazu): perspektywa dopasowania pozy; bez niej rzut ortograficzny.
+  const fov = spec.depth?.fov ?? spec.views[0]?.fov;
+  const focal = spec.depth?.focal ?? (fov ? bitmap.width / 2 / Math.tan((fov * Math.PI) / 360) : 0);
+  sheetPose = { base: views, mesh, bitmap, focal, fitted: null };
+  void applyPose();
   sheetAvailable.value = true;
   sheetPreview.value = {
     image: URL.createObjectURL(blob),
@@ -579,6 +616,10 @@ onUnmounted(() => {
         original
         <input v-model="sheetOriginal" type="checkbox" />
       </label>
+      <label title="fit the front camera (yaw, pitch, roll, scale, offset; perspective from the Depth Pro field of view) to the image silhouette instead of the bounding-box registration">
+        fit pose
+        <input v-model="fitPose" type="checkbox" />
+      </label>
       <label v-if="sheetPreview.depth" title="compare the image depth with the target and drop the projection where they disagree; off projects the sheet onto the surface without it">
         depth aware
         <input v-model="depthAware" type="checkbox" />
@@ -616,6 +657,10 @@ onUnmounted(() => {
       </div>
       <CoverHistogram :bins="foil.cover" />
       <div v-if="foilIssues" class="error">{{ foilIssues }}</div>
+    </template>
+    <template v-if="fitPose && poseInfo">
+      <div class="title">sheet pose</div>
+      <div class="muted">{{ poseInfo }}</div>
     </template>
     <template v-if="ui.selection.some((id) => id > 0)">
       <div class="title">selection</div>

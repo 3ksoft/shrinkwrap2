@@ -221,6 +221,7 @@ export const $ = scope({
     enabled: "u32",
     pixel: "vec2f",
     plane: "vec2f",
+    up: "vec3f",
     depth: "u32",
     distance: "f32",
   },

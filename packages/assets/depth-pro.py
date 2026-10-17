@@ -48,4 +48,6 @@ values = np.clip((closer - lo) / (hi - lo), 0, 1)
 (np.round(values * 65535).astype("<u2")).tofile(output)
 fov = 2 * math.degrees(math.atan(W / 2 / focal))
 print(f"{output}: {w}×{h}, odległość postaci {-hi:.2f}–{-lo:.2f} m (1–99 %), poziomy kąt widzenia {fov:.1f}°", file=sys.stderr)
-print(json.dumps({"file": os.path.basename(output), "width": w, "height": h}))
+# Do sheet.json idzie wszystko, co daje Depth Pro: kąt widzenia, ogniskowa (px obrazu wejścia) i odległości, między
+# którymi rozpięta jest skala uint16 (m).
+print(json.dumps({"file": os.path.basename(output), "width": w, "height": h, "fov": round(fov, 3), "focal": round(focal, 2), "near": round(float(-hi), 4), "far": round(float(-lo), 4)}))

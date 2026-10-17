@@ -101,7 +101,7 @@ let world = vec3f(v.x, v.y, v.z);
 let view = sheetViews[instanceIndex];
 let z = dot(world, view.forward);
 let w = select(1.0, (view.distance + z) / view.distance, view.distance > 0.0);
-let pixel = vec2f(view.pixel.x + (dot(world, view.right) - view.plane.x) * view.scale / w, view.pixel.y - (world.y - view.plane.y) * view.scale / w);
+let pixel = vec2f(view.pixel.x + (dot(world, view.right) - view.plane.x) * view.scale / w, view.pixel.y - (dot(world, view.up) - view.plane.y) * view.scale / w);
 let uv = pixel / vec2f(textureDimensions(sheetTexture));
 out.position = select(vec4f(2.0, 2.0, 2.0, 1.0), vec4f((2.0 * uv.x - 1.0) * w, (1.0 - 2.0 * uv.y) * w, (z / ${2 * SHEET_EXTENT} + 0.5) * w, w), view.enabled != 0u);`;
 
@@ -268,7 +268,7 @@ fn sheetUv(k: u32, world: vec3f) -> vec2f {
     let u = dot(world, view.right);
     var scale = view.scale;
     if (view.distance > 0.0) { scale *= view.distance / (view.distance + dot(world, view.forward)); }
-    let pixel = vec2f(view.pixel.x + (u - view.plane.x) * scale, view.pixel.y - (world.y - view.plane.y) * scale);
+    let pixel = vec2f(view.pixel.x + (u - view.plane.x) * scale, view.pixel.y - (dot(world, view.up) - view.plane.y) * scale);
     return pixel / vec2f(textureDimensions(sheetTexture));
 }
 
@@ -389,7 +389,7 @@ fn seenFacing(k: u32, p: vec3f) -> f32 {
     let step = ${SHEET_FACING_STEP} * params.h;
     var slope = vec2f(0.0);
     for (var axis = 0u; axis < 2u; axis++) {
-        let dir = select(vec3f(0.0, 1.0, 0.0), view.right, axis == 0u);
+        let dir = select(view.up, view.right, axis == 0u);
         var num = 0.0;
         var den = 0.0;
         for (var j = 0u; j < 4u; j++) {
@@ -1755,6 +1755,14 @@ export class Renderer {
     this.sheetViewRecords = sheet.depth ? sheet.views : sheet.views.map((view) => ({ ...view, depth: 0 }));
     this.writeSheetViews(this.awareViews());
     this.sheetLoaded = true;
+    this.sheetDirty = true;
+  }
+
+  /** Nowe rejestracje rzutów wgranego arkusza (np. dopasowana poza) bez ponownego wgrywania obrazu; flaga głębi zostaje. */
+  setSheetViews(views: SheetViewRecord[]): void {
+    if (!this.sheetLoaded) return;
+    this.sheetViewRecords = views.map((view, k) => ({ ...view, depth: this.sheetViewRecords[k]?.depth ?? 0 }));
+    this.writeSheetViews(this.awareViews());
     this.sheetDirty = true;
   }
 
