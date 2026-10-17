@@ -40,7 +40,7 @@ export interface SheetViewRecord {
   plane: [number, number];
   /** Oś pionowa obrazu w świecie (prostopadła do `right` i `forward`): piksel w dół to −up. */
   up: Vec3;
-  /** 1, gdy arkusz ma głębię obrazu: rzut porównuje ją z głębią folii. */
+  /** 1, gdy arkusz ma głębię obrazu: rzut porównuje ją z głębią folii; w buforze renderer wpisuje tu tolerancję testu. */
   depth: number;
   /**
    * Odległość kamery od płaszczyzny rzutu (przez środek modelu) w jednostkach modelu; 0 rzut ortograficzny. Przy

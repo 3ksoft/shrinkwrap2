@@ -7,7 +7,7 @@
 // Przepływ (`refineByFlow`, RAFT na GPU przez uv): ta sama sylwetka, a pas w teksturze celu niżej o SHIFT px, w innych
 // barwach i rozmyty. Środek pasa w wypieczonym obrazie ma wylądować na środku pasa tekstury, obrys zostać na celu.
 import { bitmapToPolygons, meshFromMask } from "../mesh2d";
-import { alignMesh, bakeRgba, coverage, formatFlow, rasterize, refineByFlow, regularizeFlow, symmetryAxis } from "../align";
+import { alignMesh, bakeRgba, baseRelief, coverage, formatFlow, rasterize, refineByFlow, regularizeFlow, symmetryAxis } from "../align";
 
 const S = 1024;
 const ellipse = (cx: number, cy: number, a: number, b: number) => {
@@ -161,6 +161,27 @@ for (const c of [
   let missing = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (Math.hypot(x + 0.5 - 200, y + 0.5 - 200) < 118 && !covered[y * w + x]) missing++;
   check(total === pixels && missing <= 5, `obrysy przy stykach po przekątnej: ${rings.length} obrysów, pole ${total} = ${pixels} pikseli, środek dysku poza siatką ${missing} px`);
+}
+{
+  // Relief nad płaszczyzną bazową: pochylony front 100 + 30 x + 10 y (x, y w szerokościach) na 60 % prostokąta, garb
+  // +20 na 15 %, nogi −40 pod frontem na 10 %, przesłaniacz +5…+65 (gradient) na reszcie, tło NaN. Relief: garb 20,
+  // gradient swój, front i nogi 0.
+  const [w, h] = [300, 200];
+  const depth = new Float32Array(w * h).fill(Number.NaN);
+  const expected = new Float32Array(w * h).fill(Number.NaN);
+  for (let y = 20; y < 180; y++) {
+    for (let x = 20; x < 280; x++) {
+      const k = y * w + x;
+      const base = 100 + (30 * x) / w + (10 * y) / w;
+      const extra = x >= 200 && y < 100 ? 20 : y >= 164 ? -40 : x >= 250 ? 5 + (60 * (y - 20)) / 160 : 0;
+      depth[k] = base + extra;
+      expected[k] = Math.max(0, extra);
+    }
+  }
+  const relief = baseRelief(depth, w);
+  let worst = 0;
+  for (let k = 0; k < w * h; k++) worst = Math.max(worst, Number.isNaN(expected[k]!) ? (Number.isNaN(relief[k]!) ? 0 : Infinity) : Math.abs(relief[k]! - expected[k]!));
+  check(worst < 1e-3, `relief nad płaszczyzną bazową: garb 20, nogi 0, front 0 (błąd ${worst.toExponential(1)})`);
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);

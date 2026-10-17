@@ -65,7 +65,7 @@ export const SHEET_COVER_HI = 0.5;
 /**
  * Dopasowanie i test głębi obrazu (niżej, `sheetDepthTile`): kafle na bok obrazu, wątki grupy kafla, co który piksel
  * mapy, skok głębi celu wykluczający próbkę, koszyki histogramu reszt i ich szerokość, rundy, próg przyjęcia próbki
- * w rozrzutach (najmniej SHEET_DEPTH_INLIER_FLOOR), tolerancja testu w rozrzutach, najmniejsza tolerancja i promień
+ * w rozrzutach (najmniej SHEET_DEPTH_INLIER_FLOOR), domyślna tolerancja testu w rozrzutach (`setDepthTolerance`), najmniejsza tolerancja i promień
  * poszerzenia testu w pikselach głębi obrazu (`sheetDepthMismatch`).
  */
 const SHEET_DEPTH_TILES = 16;
@@ -79,7 +79,7 @@ const SHEET_DEPTH_BIN = 0.0005;
 const SHEET_DEPTH_ROUNDS = 3;
 const SHEET_DEPTH_INLIER = 2.5;
 const SHEET_DEPTH_INLIER_FLOOR = 0.002;
-const SHEET_DEPTH_TOLERANCE = 3;
+export const SHEET_DEPTH_TOLERANCE = 3;
 const SHEET_DEPTH_FLOOR = 0.01;
 const SHEET_DEPTH_DILATE = 2;
 /** Test głębi gaśnie przy ślizgowym zwróceniu (cos, `sheetDepthMismatch`): głębia obrazu przy sylwetce jest rozmyta. */
@@ -317,9 +317,16 @@ fn widerResidual(a: f32, b: f32) -> f32 {
 }
 
 /**
+ * Tolerancja testu głębi rzutu k: \`SheetView.depth\` rozrzutów (\`sheetFit.depthSpread\`, mediana kafli; z panelu,
+ * domyślnie SHEET_DEPTH_TOLERANCE), najmniej SHEET_DEPTH_FLOOR przy domyślnym mnożniku (podłoga skaluje się razem z nim).
+ */
+fn depthTolerance(k: u32, spread: f32) -> f32 {
+    return sheetViews[k].depth * max(${SHEET_DEPTH_FLOOR / SHEET_DEPTH_TOLERANCE}, spread);
+}
+
+/**
  * Niezgodność głębi rzutu k w punkcie obrazu ze znakiem (dodatnia: obraz bliżej niż cel): głębia widocznej powierzchni celu w pikselu (\`seenDepth\`) od głębi
- * obrazu po dopasowaniu kafla (\`depthLine\`) przez tolerancję: SHEET_DEPTH_TOLERANCE rozrzutu (\`sheetFit.depthSpread\`,
- * mediana kafli), najmniej SHEET_DEPTH_FLOOR. Ta o największej wartości bezwzględnej z punktu i czterech sąsiadów o SHEET_DEPTH_DILATE pikseli głębi obrazu: na brzegu
+ * obrazu po dopasowaniu kafla (\`depthLine\`) przez tolerancję (\`depthTolerance\`). Ta o największej wartości bezwzględnej z punktu i czterech sąsiadów o SHEET_DEPTH_DILATE pikseli głębi obrazu: na brzegu
  * niezgodnego pasa głębia i kolor obrazu mieszają się dwuliniowo, więc tuż za brzegiem niezgodność była już pod progiem,
  * a kolor jeszcze z pasa (test sheetDepth: przy jednym pikselu magenta pasa przesuwała dopasowanie barw przy res 64 o 3 %).
  * Test gaśnie przy ślizgowym zwróceniu \`facing\` (cos od SHEET_DEPTH_GRAZE_HI do _LO): głębokość zmienia się tam o wiele
@@ -328,12 +335,12 @@ fn widerResidual(a: f32, b: f32) -> f32 {
  */
 fn sheetDepthSigned(k: u32, uv: vec2f, facing: f32) -> f32 {
     let spread = sheetFit.depthSpread[k];
-    if (sheetViews[k].depth == 0u || spread <= 0.0) { return 0.0; }
+    if (sheetViews[k].depth <= 0.0 || spread <= 0.0) { return 0.0; }
     let step = ${SHEET_DEPTH_DILATE}.0 / vec2f(textureDimensions(sheetImageDepth));
     var worst = depthResidual(k, uv);
     worst = widerResidual(worst, widerResidual(depthResidual(k, uv + vec2f(step.x, 0.0)), depthResidual(k, uv - vec2f(step.x, 0.0))));
     worst = widerResidual(worst, widerResidual(depthResidual(k, uv + vec2f(0.0, step.y)), depthResidual(k, uv - vec2f(0.0, step.y))));
-    return smoothstep(${SHEET_DEPTH_GRAZE_LO}, ${SHEET_DEPTH_GRAZE_HI}, facing) * worst / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
+    return smoothstep(${SHEET_DEPTH_GRAZE_LO}, ${SHEET_DEPTH_GRAZE_HI}, facing) * worst / depthTolerance(k, spread);
 }
 
 /** Niezgodność bez znaku (\`sheetDepthSigned\`): rzut gaśnie od 1 do 1.5. */
@@ -431,13 +438,13 @@ fn sheetSource(k: u32, world: vec3f) -> vec3f {
  */
 fn sheetBehind(k: u32, world: vec3f, source: vec3f) -> f32 {
     let spread = sheetFit.depthSpread[k];
-    if (sheetViews[k].depth == 0u || spread <= 0.0) { return 1e9; }
+    if (sheetViews[k].depth <= 0.0 || spread <= 0.0) { return 1e9; }
     let at = targetPoint(world);
     if (at.w <= 0.0) { return 1e9; }
     let uv = sheetUv(k, source);
     if (seenDepth(k, uv) > 1e8) { return 1e9; }
     let line = depthLine(k, uv);
-    return (dot(at.xyz, sheetViews[k].forward) - line.x * imageDepth(uv) - line.y) / max(${SHEET_DEPTH_FLOOR}, ${SHEET_DEPTH_TOLERANCE} * spread);
+    return (dot(at.xyz, sheetViews[k].forward) - line.x * imageDepth(uv) - line.y) / depthTolerance(k, spread);
 }
 
 /** Punkt folii albo piksel, który bierze, leży za pierwszą powierzchnią celu w swoim pikselu. */
@@ -446,13 +453,24 @@ fn sheetOccluded(k: u32, world: vec3f, source: vec3f) -> bool {
 }
 
 /**
+ * Zgoda głębi zasłoniętego punktu folii (0–1): głębia obrazu zgadza się z jego głębokością (\`sheetBehind\`), a nie zgadza
+ * z pierwszą powierzchnią celu w pikselu \`source\`. Piksel obrazu trafia na jedną powierzchnię: pod rondem modelu niższym
+ * niż na obrazie przód (rondo) się nie zgadza i twarz za nim bierze obraz, a przy głębi obrazu płytszej niż model (Depth
+ * Pro po dopasowaniu kafla) zgadzały się oba i końcówka rączki sejfu rzucała się też na drzwi za nią.
+ */
+fn sheetBehindAccept(k: u32, world: vec3f, source: vec3f) -> f32 {
+    let front = sheetDepthMismatch(k, sheetUv(k, source), seenFacing(k, source));
+    return (1.0 - smoothstep(1.0, 1.5, abs(sheetBehind(k, world, source)))) * smoothstep(1.0, 1.5, front);
+}
+
+/**
  * Zgoda głębi rzutu k w punkcie folii (0–1). Obraz mówi o innej głębokości niż folia (pasmo włosów przed czołem, którego
- * model nie ma): rzut nie kryje od 1 do 1.5 tolerancji niezgodności. Za pierwszą powierzchnią celu w pikselu niezgodność
- * liczy się od głębokości punktu (\`sheetBehind\`), bez głębi obrazu taki punkt jest zasłonięty.
+ * model nie ma): rzut nie kryje od 1 do 1.5 tolerancji niezgodności. Za pierwszą powierzchnią celu w pikselu
+ * \`sheetBehindAccept\`, bez głębi obrazu taki punkt jest zasłonięty.
  */
 fn sheetAccept(k: u32, world: vec3f) -> f32 {
     let source = sheetSource(k, world);
-    if (sheetOccluded(k, world, source)) { return 1.0 - smoothstep(1.0, 1.5, abs(sheetBehind(k, world, source))); }
+    if (sheetOccluded(k, world, source)) { return sheetBehindAccept(k, world, source); }
     return 1.0 - smoothstep(1.0, 1.5, sheetDepthMismatch(k, sheetUv(k, source), seenFacing(k, source)));
 }
 
@@ -465,11 +483,18 @@ fn sheetMajority(mean: f32) -> f32 {
     return smoothstep(${SHEET_MAJORITY_LO}, ${SHEET_MAJORITY_HI}, mean);
 }
 
-/** Piksel rzutu k w punkcie folii: kolor i krycie wycinka razy zgoda głębi \`accept\`; 0 przy wyłączonym rzucie. */
+/**
+ * Piksel rzutu k w punkcie folii: kolor i krycie wycinka razy zgoda głębi \`accept\` (trójkąta, \`sheetMajority\`); 0 przy
+ * wyłączonym rzucie. Zasłonięcie rozstrzyga się na piksel, nie trójkątem: punkt za pierwszą powierzchnią celu bierze rzut
+ * tylko przez \`sheetBehindAccept\`. Duży trójkąt drzwi sejfu, w większości widocznych, brał całością i piksele schowane
+ * za końcówką rączki dostawały z obrazu tę końcówkę.
+ */
 fn sheetSample(k: u32, world: vec3f, accept: f32) -> vec4f {
     if (sheetViews[k].enabled == 0u) { return vec4f(0.0); }
-    let texel = sheetTexel(k, sheetSource(k, world));
-    return vec4f(texel.rgb, texel.a * accept);
+    let source = sheetSource(k, world);
+    let texel = sheetTexel(k, source);
+    let gate = select(1.0, sheetBehindAccept(k, world, source), sheetOccluded(k, world, source));
+    return vec4f(texel.rgb, texel.a * accept * gate);
 }
 
 /**
@@ -661,7 +686,7 @@ let size = vec2u(textureDimensions(sheetSeen).xy);
 let lo = vec2u(cell % ${SHEET_DEPTH_TILES}u, cell / ${SHEET_DEPTH_TILES}u) * size / ${SHEET_DEPTH_TILES}u;
 let hi = (vec2u(cell % ${SHEET_DEPTH_TILES}u, cell / ${SHEET_DEPTH_TILES}u) + vec2u(1u)) * size / ${SHEET_DEPTH_TILES}u;
 let span = (hi - lo + vec2u(${SHEET_DEPTH_STRIDE - 1}u)) / ${SHEET_DEPTH_STRIDE}u;
-let enabled = sheetViews[k].enabled != 0u && sheetViews[k].depth != 0u;
+let enabled = sheetViews[k].enabled != 0u && sheetViews[k].depth > 0.0;
 let count = select(0u, span.x * span.y, enabled);
 let slope = select(0.0, sheetFit.depthSlope[k], ${prior});
 let ridge = select(0.0, ${SHEET_DEPTH_RIDGE}, slope != 0.0);
@@ -935,11 +960,12 @@ if (camera.foilSource == ${FOIL.depth}u) {
     var signed = 0.0;
     var covered = false;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
-        // Na piksel, bez decyzji trójkąta: zasłonięte bez zgodnej głębi poza rzutem.
+        // Na piksel, bez decyzji trójkąta: zasłonięty punkt pokazuje własną niezgodność (\`sheetBehind\`), bez głębi obrazu
+        // poza rzutem. Krycie wycinka bez bramki zasłonięcia, żeby było widać niezgodność także tam, gdzie rzut gaśnie.
         let source = sheetSource(k, world);
         let occluded = sheetOccluded(k, world, source);
         let behind = select(0.0, sheetBehind(k, world, source), occluded);
-        if (abs(behind) >= 1.5 || sheetSample(k, world, 1.0).a * sheetCover(k, world, normal) < 0.5) { continue; }
+        if (sheetViews[k].enabled == 0u || behind > 1e8 || sheetTexel(k, source).a * sheetCover(k, world, normal) < 0.5) { continue; }
         let own = select(sheetDepthSigned(k, sheetUv(k, source), seenFacing(k, source)), behind, occluded);
         signed = widerResidual(signed, own);
         covered = true;
@@ -1190,6 +1216,8 @@ export class Renderer {
   private sheetViewRecords: SheetViewRecord[] = [];
   /** Rzut porównuje głębię obrazu z celem (`SheetView.depth`); wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
   private depthAware = true;
+  /** Tolerancja testu głębi w rozrzutach dopasowania (`depthTolerance`). */
+  private depthTolerance = SHEET_DEPTH_TOLERANCE;
 
   private constructor(
     private readonly device: GPUDevice,
@@ -1774,8 +1802,17 @@ export class Renderer {
     this.sheetDirty = true;
   }
 
+  /** Tolerancja testu głębi w rozrzutach dopasowania; mniejsza gasi rzut przy mniejszej niezgodności. */
+  setDepthTolerance(value: number): void {
+    this.depthTolerance = value;
+    if (!this.sheetLoaded) return;
+    this.writeSheetViews(this.awareViews());
+    this.sheetDirty = true;
+  }
+
+  /** Widoki do bufora: flaga głębi z `setSheet` zamieniona na tolerancję, 0 bez porównania. */
   private awareViews(): SheetViewRecord[] {
-    return this.depthAware ? this.sheetViewRecords : this.sheetViewRecords.map((view) => ({ ...view, depth: 0 }));
+    return this.sheetViewRecords.map((view) => ({ ...view, depth: this.depthAware && view.depth ? this.depthTolerance : 0 }));
   }
 
   /** Przekształcenie tekstury celu do barw rzutów z ostatniego przeliczenia (pomiar w testach). */

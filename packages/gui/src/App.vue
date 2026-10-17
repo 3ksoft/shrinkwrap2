@@ -11,7 +11,7 @@ import { loadModel, parseModel, type TargetMesh } from "./mesh";
 import { foilToObj } from "./obj";
 import { padAtlas, unwrapFoil } from "./atlas";
 import { encodeGlb } from "./glbExport";
-import { Renderer } from "./renderer";
+import { Renderer, SHEET_DEPTH_TOLERANCE } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
 import { fitSheetPose, registerSheet, type SheetSpec, type SheetViewRecord } from "./sheet";
 import { createActions, createUi, DISPLAYS, OBJECTS, POINTER_HINTS, SELECT_MODES } from "./ui";
@@ -93,7 +93,7 @@ watch(narrowOn, (value) => {
   sw?.setNarrow(value);
 });
 /** Rundy wygładzania powietrza po rzeźbieniu liniami (sterczące komórki błotka, ślepe dołki). */
-const SMOOTHS = [0, 1, 2, 4];
+const SMOOTHS = [0, 1, 2, 4, 8, 16];
 const smoothRounds = ref(CARVE_SMOOTH);
 watch(smoothRounds, (value) => {
   sw?.setSmooth(value);
@@ -109,6 +109,9 @@ const sheetOriginal = ref(false);
 /** Rzut arkusza porównuje głębię obrazu z celem; wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
 const depthAware = ref(true);
 watch(depthAware, (value) => renderer?.setDepthAware(value));
+/** Tolerancja testu głębi rzutu w rozrzutach dopasowania; mniejsza gasi rzut przy mniejszej niezgodności. */
+const depthTolerance = ref(SHEET_DEPTH_TOLERANCE);
+watch(depthTolerance, (value) => renderer?.setDepthTolerance(value));
 const sheetLarge = ref(false);
 /** Poza rzutu z frontu dopasowana do sylwetki obrazu (`fitSheetPose`) zamiast rejestracji z obwiedni. */
 const fitPose = ref(false);
@@ -623,6 +626,10 @@ onUnmounted(() => {
       <label v-if="sheetPreview.depth" title="compare the image depth with the target and drop the projection where they disagree; off projects the sheet onto the surface without it">
         depth aware
         <input v-model="depthAware" type="checkbox" />
+      </label>
+      <label v-if="sheetPreview.depth && depthAware" title="depth test tolerance in spreads of the image-to-target depth fit: lower drops the projection at smaller disagreement">
+        <input v-model.number="depthTolerance" class="cut-at" type="range" min="0.5" max="8" step="0.25" />
+        {{ depthTolerance.toFixed(2) }}
       </label>
     </template>
   </div>

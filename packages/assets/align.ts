@@ -16,13 +16,15 @@
  *    z wierzchołkami wnętrza ciągniętymi do punktu z przepływu (tylko ważny), brzeg dalej do sylwetki,
  *    domyślnie razem z przepływem z głębi (`--flow=both`; `texture` albo `depth` samo jedno): głębia obrazu (Depth Pro)
  *    dopasowana płaszczyzną do głębi celu w rzucie, z obu sam szczegół (głębia minus rozmycie DEPTH_DETAIL), cieniowanie
- *    trzema światłami i ten sam `flow.py`; gdzie oba przepływy ważne, średnia (`combineFlows`),
+ *    trzema światłami i ten sam `flow.py`; gdzie oba przepływy ważne, średnia (`combineFlows`); `--relief=base` zamiast
+ *    szczegółu relief nad płaszczyzną bazową każdej głębi (`baseRelief`), `base-gray` ten relief w szarości bez cieniowania,
+
  * 5. wypiekanie: odkształcona siatka z UV z pozycji przed odkształceniem rysuje obraz i głębię od nowa →
  *    `<model>_aligned.png`, `<model>_aligned_depth.bin`; `sheet.json` wskazuje na nie, oryginały w `alignedFrom`,
  * 6. barwa (bez `--silhouette`, `tone.ts`): niskie częstotliwości OKLab wypieczonego obrazu z tekstury celu w rzucie,
  *    brzeg w barwie wnętrza.
  *
- *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb [--silhouette] [--flow=texture|depth|both]
+ *   bun align.ts out/patrolman/patrolman.sheet.json out/patrolman/patrolman.glb [--silhouette] [--flow=texture|depth|both] [--relief=detail|base|base-gray]
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -58,6 +60,13 @@ const FLOW_PROJECT = "~/Projects/laboratorium/ml-depth-pro";
 const DEPTH_SIGMA = 1.5;
 /** Rozmycie odjęte od głębi przed cieniowaniem (px siatki pracy): przepływ z głębi ma się trzymać szczegółu, nie kształtu ciała. */
 const DEPTH_DETAIL = 12;
+/** Płaszczyzna bazowa reliefu (`baseRelief`): przedziały histogramu, rundy dopasowania i zasięg w MAD. */
+const BASE_BINS = 256;
+const BASE_ROUNDS = 3;
+const BASE_MAD = 3;
+/** Kwantyl dodatniego reliefu, którym wyrównuje się amplituda obrazu do celu, i biel szarości reliefu w jego krotności. */
+const RELIEF_QUANTILE = 0.9;
+const RELIEF_WHITE = 2;
 
 /** Trójkąty pokrywające środki pikseli w masce `out` (`w`×`h`, wartość 1). */
 export function rasterize(points: Vec2[], indices: ArrayLike<number>, w: number, h: number, out: Uint8Array) {
@@ -372,16 +381,97 @@ export function shadeDepth(depth: Float32Array, w: number, h: number) {
   return out;
 }
 
+/** Płaszczyzna a · x + c · y + b najmniejszymi kwadratami na pikselach `ids` (x, y w szerokościach siatki). */
+function fitPlane(depth: Float32Array, w: number, ids: number[]) {
+  const A = Array.from({ length: 3 }, () => new Float64Array(4));
+  for (const k of ids) {
+    const r = [(k % w) / w, Math.floor(k / w) / w, 1];
+    for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) A[i]![j]! += r[i]! * r[j]!; A[i]![3]! += r[i]! * depth[k]!; }
+  }
+  for (let i = 0; i < 3; i++) {
+    let p = i;
+    for (let r = i + 1; r < 3; r++) if (Math.abs(A[r]![i]!) > Math.abs(A[p]![i]!)) p = r;
+    [A[i], A[p]] = [A[p]!, A[i]!];
+    for (let r = 0; r < 3; r++) {
+      if (r === i || Math.abs(A[i]![i]!) < 1e-30) continue;
+      const f = A[r]![i]! / A[i]![i]!;
+      for (let c = i; c < 4; c++) A[r]![c]! -= f * A[i]![c]!;
+    }
+  }
+  const [a, c, b] = A.map((r, i) => r[3]! / (Math.abs(r[i]!) < 1e-30 ? 1 : r[i]!)) as [number, number, number];
+  return (k: number) => a * ((k % w) / w) + c * (Math.floor(k / w) / w) + b;
+}
+
+/**
+ * Relief nad płaszczyzną bazową (bliżej = więcej, NaN poza dziedziną): płaszczyzna najliczniejszej warstwy głębi (szczyt
+ * histogramu z BASE_BINS przedziałów między 1. a 99. percentylem), potem BASE_ROUNDS razy najmniejsze kwadraty na pikselach
+ * do BASE_MAD · MAD od płaszczyzny (najmniej jeden przedział), relief max(0, głębia − płaszczyzna). Na przedmiocie bazą jest
+ * front, a pod nią zostaje to, w czym Depth Pro i model się nie zgadzają (rama, nogi, korpus).
+ */
+export function baseRelief(depth: Float32Array, w: number) {
+  const valid: number[] = [];
+  for (let k = 0; k < depth.length; k++) if (!Number.isNaN(depth[k]!)) valid.push(k);
+  const sorted = valid.map((k) => depth[k]!).sort((x, y) => x - y);
+  const [lo, hi] = [sorted[Math.floor(0.01 * (sorted.length - 1))]!, sorted[Math.floor(0.99 * (sorted.length - 1))]!];
+  const bin = Math.max(hi - lo, 1e-12) / BASE_BINS;
+  const counts = new Uint32Array(BASE_BINS);
+  for (const v of sorted) if (v >= lo && v <= hi) counts[Math.min(BASE_BINS - 1, Math.floor((v - lo) / bin))]!++;
+  const peak = lo + (counts.indexOf(Math.max(...counts)) + 0.5) * bin;
+  let ids = valid.filter((k) => Math.abs(depth[k]! - peak) <= 1.5 * bin);
+  let plane = fitPlane(depth, w, ids);
+  for (let round = 0; round < BASE_ROUNDS; round++) {
+    const mad = ids.map((k) => Math.abs(depth[k]! - plane(k))).sort((x, y) => x - y)[ids.length >> 1] ?? 0;
+    const reach = Math.max(BASE_MAD * mad, bin);
+    ids = valid.filter((k) => Math.abs(depth[k]! - plane(k)) <= reach);
+    plane = fitPlane(depth, w, ids);
+  }
+  return depth.map((v, k) => (Number.isNaN(v) ? Number.NaN : Math.max(0, v - plane(k))));
+}
+
+/** Kwantyl `q` dodatnich wartości (bez NaN). */
+const positiveQuantile = (values: Float32Array, q: number) => {
+  const s = Array.from(values).filter((v) => v > 0).sort((a, b) => a - b);
+  return s[Math.floor(q * (s.length - 1))] ?? 0;
+};
+
+/** Relief jako szarość RGBA: 255 przy `top`, alfa 255 na dziedzinie. */
+function grayRelief(relief: Float32Array, top: number) {
+  const out = new Uint8Array(relief.length * 4);
+  relief.forEach((v, k) => {
+    if (Number.isNaN(v)) return;
+    out.fill(Math.round(255 * Math.min(1, v / Math.max(top, 1e-12))), 4 * k, 4 * k + 3);
+    out[4 * k + 3] = 255;
+  });
+  return out;
+}
+
+/**
+ * Obraz głębi do RAFT: `detail` sam szczegół (głębia minus rozmycie DEPTH_DETAIL) po `fitDepth` w cieniowaniu, `base`
+ * relief nad płaszczyzną bazową każdej głębi osobno (`baseRelief`) w cieniowaniu, `base-gray` ten relief jako szarość.
+ */
+export type ReliefMode = "detail" | "base" | "base-gray";
+
 /**
  * Przepływ z głębi: głębia obrazu wypieczona z bieżącej siatki (`values`, `dw`×`dh`, uint16: bliżej więcej) do głębi celu
- * w rzucie (`target`, w pikselach siatki pracy), po prostej `fitDepth` i rozmyciu DEPTH_SIGMA (prążki Depth Pro), jako para
- * obrazów cieniowania do `flow.py`. Statystyki niezgodności: mediana |reszty| prostej w pikselach.
+ * w rzucie (`target`, w pikselach siatki pracy), po rozmyciu DEPTH_SIGMA (prążki Depth Pro), jako para obrazów do `flow.py`
+ * (`relief`, ReliefMode). Statystyki niezgodności: mediana |reszty| prostej `fitDepth` w pikselach.
  */
-export function depthFlow(aligned: Aligned, w: number, h: number, values: Float32Array, dw: number, dh: number, target: Float32Array) {
-  const baked = bake(aligned, w, h, values, dw, dh, 1, w, h, [Number.NaN]);
-  const fit = fitDepth(blurValid(baked, w, h, DEPTH_SIGMA), blurValid(target, w, h, DEPTH_SIGMA), w);
+export function depthFlow(aligned: Aligned, w: number, h: number, values: Float32Array, dw: number, dh: number, target: Float32Array, relief: ReliefMode = "detail") {
+  const baked = blurValid(bake(aligned, w, h, values, dw, dh, 1, w, h, [Number.NaN]), w, h, DEPTH_SIGMA);
+  const goal = blurValid(target, w, h, DEPTH_SIGMA);
+  const fit = fitDepth(baked, goal, w);
+  if (relief !== "detail") {
+    // Amplituda reliefu obrazu wyrównana do celu kwantylem RELIEF_QUANTILE, nie regresją: przesadzone przez Depth Pro
+    // wypukłości (lampy sejfu ×2) przesuwają kwantyl mniej niż skalę z najmniejszych kwadratów.
+    const [ri, rt] = [baseRelief(baked, w), baseRelief(goal, w)];
+    const top = positiveQuantile(rt, RELIEF_QUANTILE);
+    const gain = top / Math.max(positiveQuantile(ri, RELIEF_QUANTILE), 1e-12);
+    const scaled = ri.map((v) => v * gain);
+    const pair = relief === "base" ? [shadeDepth(scaled, w, h), shadeDepth(rt, w, h)] : [grayRelief(scaled, RELIEF_WHITE * top), grayRelief(rt, RELIEF_WHITE * top)];
+    return { ...opticalFlow(pair[0]!, pair[1]!, w, h), mismatch: fit.median };
+  }
   // Do przepływu sam szczegół (gogle, klapy, plakietka), z amplitudą obrazu wyrównaną do celu na wspólnej dziedzinie.
-  const [di, dt] = [detail(fit.fitted, w, h), detail(blurValid(target, w, h, DEPTH_SIGMA), w, h)];
+  const [di, dt] = [detail(fit.fitted, w, h), detail(goal, w, h)];
   let [si, st] = [0, 0];
   for (let k = 0; k < di.length; k++) if (!Number.isNaN(di[k]!) && !Number.isNaN(dt[k]!)) { si += di[k]! ** 2; st += dt[k]! ** 2; }
   const gain = Math.sqrt(st / Math.max(si, 1e-12));
@@ -573,6 +663,8 @@ if (import.meta.main) {
   const flowArg = process.argv.find((a) => a.startsWith("--flow="))?.slice(7) as FlowMode | undefined;
   if (flowArg && !["texture", "depth", "both"].includes(flowArg)) throw new Error("--flow=texture|depth|both");
   const flowMode: FlowMode = flowArg ?? "both";
+  const relief = (process.argv.find((a) => a.startsWith("--relief="))?.slice(9) ?? "detail") as ReliefMode;
+  if (!["detail", "base", "base-gray"].includes(relief)) throw new Error("--relief=detail|base|base-gray");
   if (!specPath || !modelPath) throw new Error("podaj sheet.json i model");
   const dir = dirname(specPath);
   const spec = JSON.parse(readFileSync(specPath, "utf8")) as SheetSpec & { alignedFrom?: { image: string; depth?: string } };
@@ -626,7 +718,7 @@ if (import.meta.main) {
       const values = Float32Array.from(new Uint16Array(readFileSync(join(dir, sourceDepth)).buffer));
       const pixels = view.scale * kx;
       const target = renderDepth(targetPoints, toward.map((v) => v * pixels), model.indices, w, h);
-      depthSource = (a) => depthFlow(a, w, h, values, dw, dh, target);
+      depthSource = (a) => depthFlow(a, w, h, values, dw, dh, target, relief);
       console.log(`przepływ: ${mode}, głębia obrazu ${sourceDepth} (${dw}×${dh})`);
     } else if (mode !== "texture") throw new Error("--flow=depth|both wymaga głębi w sheet.json");
     const axis = symmetryAxis(targetMask, w, h);

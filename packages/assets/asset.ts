@@ -1,14 +1,21 @@
 #!/usr/bin/env bun
 /**
- * Jedna postać przez cały łańcuch. Prompt w sekcjach (prompts.ts, AssetPrompt): styl slan, postać
- * (z tabeli CHARACTERS albo z opisu Qwen-VL, `--subject`), rendering. Tło ujęcia z przodu jest szare i wycina je
- * BiRefNet z trellis.cpp 0.8 (`--bg-only`); ujęcie 3/4 i arkusz mają zielone tło wycinane kluczem (alpha.ts).
- * 1. ujęcie 768×1024 bez kafli VAE (kafle robiły szew na postaci) → `<view>.png`, bez alfy → `<view>_raw.png`;
- *    `--view front` (domyślnie, cfg 4.5) albo `34` (cfg 6),
- * 2. upscale ESRGAN foolhardy Remacri, potem BiRefNet albo ponowny klucz → `<view>_up.png`,
+ * Jedna postać albo przedmiot przez cały łańcuch. Prompt w sekcjach (prompts.ts, AssetPrompt): styl slan, postać
+ * (z tabeli CHARACTERS albo z opisu Qwen-VL, `--subject`) albo przedmiot (`--item`, tabela PROPS), rendering. Tło ujęcia
+ * z przodu jest szare i wycina je BiRefNet z trellis.cpp 0.8 (`--bg-only`); ujęcie 3/4 i arkusz postaci mają zielone tło
+ * wycinane kluczem (alpha.ts). Przedmiot w 3/4 ma szare tło, nie ma arkusza i kończy się na modelu (krok 4).
+ * 1. ujęcie 768×1024 bez kafli VAE (kafle robiły szew na postaci; od 2048 px z kaflami) → `<view>.png`, bez alfy → `<view>_raw.png`;
+ *    `--enhance`: prompt przepisany przez enhancer qwen-image (`enhance.ts`, Qwen3.5-9B), brief zostaje w `<view>.json`;
+ *    `--view front` (domyślnie, cfg 4.5) albo `34` (cfg 6); `--model qwen-image-2.1-turbo`: 8 kroków, cfg 1,
+ * 2. upscale ESRGAN foolhardy Remacri (ujęcie od 2048 px bez upscale), potem BiRefNet albo ponowny klucz → `<view>_up.png`,
  * 3. kwadrat 1024×1024: przycięcie po alfie, margines, przezroczyste dopełnienie → `<view>_1024.png`,
- * 4. Trellis z gotową alfą (bez BiRefNet) → `<name>.glb`; `--trellis pixal3d`: Pixal3D z trellis.cpp 0.8 (kamera
+ * 4. TRELLIS.2 z trellis.cpp 0.8, z gotową alfą (bez BiRefNet) → `<name>.glb`; `--trellis pixal3d`: Pixal3D (kamera
  *    rzutu z `--fov`) → `<name>_pixal3d.glb`, obrócony z jego układu (góra −Z, przód +Y) do glTF (Y w górę),
+ * `--mode asset` (przedmiot, ujęcie 3/4): po modelu ujęcie z przodu zamiast arkusza: model w rzucie z przodu
+ *    (`front-canvas.ts`, `--canvas model` z teksturą Trellisa albo `depth`) → `front_<canvas>.png`, edit
+ *    qwen-image-2.1-turbo z nim jako płótnem i ujęciem 3/4 jako wyglądem (`FRONT_FROM_CANVAS`, bez opisu przedmiotu)
+ *    → `front.png`, upscale i BiRefNet → `front_up.png`; ono jest obrazem rzutu w krokach 6–8, a wyrównania (krok 9)
+ *    nie ma, bo ujęcie już leży na rzucie modelu.
  * 5. tylko `34`: arkusz rzutów (edit, ujęcie 3/4 jako referencja), wycięty → `sheet.png`,
  * 6. obraz rzutów bez światła (`albedo.py`, `--albedo marigold` domyślnie, `hunyuan` albo `none`) → `<obraz>_albedo.png`,
  * 7. opis rzutów dla GUI (`sheet-spec.ts`) na obrazie z kroku 6 → `<name>.sheet.json`: przy `front` jeden rzut z ujęcia
@@ -21,8 +28,11 @@
  *
  *   bun asset.ts --id patrolman
  *   bun asset.ts --id patrolman --view 34
+ *   bun asset.ts --name patrolman_pe --id patrolman --enhance --model qwen-image-2.1-turbo --size 1696x2528
  *   bun asset.ts --id patrolman --trellis pixal3d --fov 20
  *   bun asset.ts --name policewoman --subject out/obraz.subject.json
+ *   bun asset.ts --item alarmbell --name alarmbell_34 --view 34 --enhance --model qwen-image-2.1-turbo --size 2048x2048
+ *   bun asset.ts --item nixie --name nixie --image ~/Pictures/Generated/obraz.png --mode asset   # 3/4 → model → przód
  *   bun asset.ts --name patrolman2 --id patrolman --image ~/Pictures/Generated/obraz.png   # gotowe ujęcie, bez upscale
  */
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
@@ -34,14 +44,15 @@ import { upscale } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/upscale";
 import { chromaKey, dropSpecks, magick } from "./alpha";
 import { rotateGlb } from "./upright";
 import { readFileSync } from "node:fs";
-import { type AssetPrompt, CHARACTERS, EDIT, RENDER_34_CHROMA, RENDER_FRONT, RENDER_SHEET_CHROMA, renderPrompt, SLAN_STYLE } from "./prompts";
+import { enhancePrompt } from "./enhance";
+import { type Canvas, frontCanvas } from "./front-canvas";
+import { type AssetPrompt, BARE_HEAD, CHARACTERS, EDIT, FRONT_FROM_CANVAS, PROP_RENDER, PROP_STYLE, PROPS, RENDER_34_CHROMA, RENDER_FRONT, RENDER_SHEET_CHROMA, renderPrompt, SLAN_STYLE } from "./prompts";
 
-const TRELLIS = "/home/kr/Projects/laboratorium/trellis.cpp/result/bin/trellis-cli";
+/** trellis.cpp 0.8: wycięcie tła (BiRefNet, `--bg-only`), TRELLIS.2 i Pixal3D. */
+const TRELLIS = "/home/kr/Projects/laboratorium/trellis.cpp-0.8/result/bin/trellis-cli";
 const TRELLIS_MODELS = "/home/kr/Models/trellis2/";
 /** ESRGAN, który dał najlepszy model w Trellisie (up2 z porównania upscale). */
 const UPSCALER = "ESRGAN-4x-foolhardy_Remacri-F16.gguf";
-/** trellis.cpp 0.8: wycięcie tła (BiRefNet, `--bg-only`) i Pixal3D; TRELLIS.2 robi 0.5.3. */
-const TRELLIS_08 = "/home/kr/Projects/laboratorium/trellis.cpp-0.8/result/bin/trellis-cli";
 /** Środowisko uv z torch dla skryptów Pythona (`albedo.py`, jak `depth-pro.py` i `flow.py`). */
 const ML_PROJECT = join(homedir(), "Projects/laboratorium/ml-depth-pro");
 /** Ujęcia: rendering, cfg i sposób wycięcia tła. */
@@ -53,6 +64,7 @@ const SHOTS: Record<string, { rendering: AssetPrompt["rendering"]; cfg: number; 
 const { values } = parseArgs({
   options: {
     id: { type: "string", default: "patrolman" },
+    item: { type: "string" },
     name: { type: "string" },
     subject: { type: "string" },
     view: { type: "string", default: "front" },
@@ -65,21 +77,49 @@ const { values } = parseArgs({
     fov: { type: "string", default: "20" },
     albedo: { type: "string", default: "marigold" },
     image: { type: "string" },
+    enhance: { type: "boolean", default: false },
+    model: { type: "string", default: "qwen-image-2.1" },
+    mode: { type: "string", default: "chain" },
+    canvas: { type: "string", default: "model" },
   },
 });
-const id = values.name ?? values.id!;
-const subject: AssetPrompt["subject"] = values.subject
-  ? JSON.parse(readFileSync(values.subject, "utf8"))
-  : { summary: CHARACTERS[values.id!] ?? "" };
-if (!subject.summary) throw new Error(`nieznana postać ${values.id}: ${Object.keys(CHARACTERS).join(", ")}`);
-const shot = values.view!;
+const item = values.item;
+const id = values.name ?? item ?? values.id!;
+const subject: AssetPrompt["subject"] = item
+  ? { summary: PROPS[item] ?? "" }
+  : values.subject
+    ? JSON.parse(readFileSync(values.subject, "utf8"))
+    : { summary: CHARACTERS[values.id!] ?? "", appearance: BARE_HEAD };
+if (!subject.summary) throw new Error(item ? `nieznany przedmiot ${item}: ${Object.keys(PROPS).join(", ")}` : `nieznana postać ${values.id}: ${Object.keys(CHARACTERS).join(", ")}`);
+if (values.mode !== "chain" && values.mode !== "asset") throw new Error("--mode: chain, asset");
+const assetMode = values.mode === "asset";
+if (assetMode && !item) throw new Error("--mode asset jest dla przedmiotu (--item)");
+if (values.canvas !== "model" && values.canvas !== "depth") throw new Error("--canvas: model, depth");
+const canvas = values.canvas as Canvas;
+const shot = assetMode ? "34" : values.view!;
 const shotSpec = SHOTS[shot];
 if (!shotSpec) throw new Error(`--view: ${Object.keys(SHOTS).join(", ")}`);
-const { rendering, cfg, matte } = shotSpec;
+// Przedmiot w obu ujęciach ma szare tło wycinane BiRefNetem i nie ma arkusza.
+const { rendering, cfg, matte } = item ? { ...shotSpec, rendering: PROP_RENDER[shot]!, matte: "birefnet" as const } : shotSpec;
+const style = item ? PROP_STYLE : SLAN_STYLE;
 const seed = Number(values.seed);
 const out = join(import.meta.dir, "out", id);
 mkdirSync(out, { recursive: true });
 const size = (s: string) => s.split("x").map(Number) as [number, number];
+/** Proporcje z listy pe_prompt najbliższe rozmiarowi ujęcia (1696×2528 → 2:3). */
+const RATIOS = ["1:1", "3:2", "2:3", "16:9", "9:16", "1:2", "3:4", "2:1", "21:9", "4:3", "9:21", "4:5", "3:1", "5:4", "1:3"];
+const ratio = (w: number, h: number) => {
+  const miss = (r: string) => { const [a, b] = r.split(":").map(Number) as [number, number]; return Math.abs(Math.log((a / b) / (w / h))); };
+  return RATIOS.reduce((best, r) => (miss(r) < miss(best) ? r : best));
+};
+
+/** Tło przez BiRefNet z trellis.cpp 0.8; wycinek jest kadrowany do kwadratu wokół postaci, dalej i tak liczy się sylwetka. */
+function cutout(image: string) {
+  const stem = image.replace(/\.png$/, "");
+  const proc = Bun.spawnSync([TRELLIS, "-m", TRELLIS_MODELS, "--birefnet", "--bg-only", "-i", image, "-o", `${stem}.glb`]);
+  if (proc.exitCode !== 0) throw new Error(`BiRefNet: kod ${proc.exitCode}: ${proc.stderr.toString()}`);
+  renameSync(`${stem}_cutout.png`, image);
+}
 
 async function step(file: string, label: string, run: () => Promise<void> | void) {
   if (existsSync(file)) {
@@ -102,33 +142,33 @@ await step(view, `ujęcie ${shot}`, async () => {
     return;
   }
   const [width, height] = size(values.size!);
-  const prompt = renderPrompt({ style: SLAN_STYLE, subject, rendering });
-  const result = await generate({ model: "qwen-image-2.1", prompt, width, height, seed, cfgScale: cfg, output: view, maxVram: 8, vaeTiling: false });
+  const brief = renderPrompt({ style, subject, rendering });
+  const prompt = values.enhance ? await enhancePrompt(brief, ratio(width, height), seed) : brief;
+  // Turbo jest destylowany: cfg 1 i 8 kroków z jego ustawień w dyfuzorze. Kafle VAE robiły szew na postaci przy
+  // 768×1024, ale ujęcie od 2048 px bez nich nie mieści się w pamięci (dekoder chce ok. 40 GB).
+  const turbo = values.model === "qwen-image-2.1-turbo";
+  const result = await generate({ model: values.model as "qwen-image-2.1", prompt, width, height, seed, cfgScale: turbo ? undefined : cfg, output: view, maxVram: 8, vaeTiling: Math.max(width, height) >= 2048 });
   // Surowe ujęcie bez alfy (qwen bywa RGBA z alfą w łatach): wejście upscale i referencja arkusza.
   magick(view, "-alpha", "off", raw);
   if (matte === "chroma") {
     chromaKey(view);
     dropSpecks(view);
   }
-  writeFileSync(join(out, `${shot}.json`), JSON.stringify({ seed, prompt, command: result.command }, null, 2));
+  writeFileSync(join(out, `${shot}.json`), JSON.stringify({ seed, ...(values.enhance && { brief }), prompt, command: result.command }, null, 2));
 });
 
 const up = join(out, `${shot}_up.png`);
 await step(up, "upscale", async () => {
   // ESRGAN zwraca RGB, więc upscale dostaje surowe ujęcie z tłem i tło wycina się dopiero po nim. Gotowe ujęcie
-  // (`--image`) jest już w dużej rozdzielczości: tylko wycięcie tła.
-  if (values.image) magick(raw, up);
+  // (`--image`) albo ujęcie z dłuższym bokiem od 2048 px jest już w dużej rozdzielczości: tylko wycięcie tła.
+  if (values.image || Math.max(...size(values.size!)) >= 2048) magick(raw, up);
   else await upscale({ input: raw, output: up, model: UPSCALER });
   if (matte === "chroma") {
     chromaKey(up);
     dropSpecks(up);
     return;
   }
-  // Wycinek BiRefNetu jest kadrowany do kwadratu wokół postaci; dalej i tak liczy się sylwetka.
-  const stem = join(out, `${shot}_up`);
-  const proc = Bun.spawnSync([TRELLIS_08, "-m", TRELLIS_MODELS, "--birefnet", "--bg-only", "-i", up, "-o", `${stem}.glb`]);
-  if (proc.exitCode !== 0) throw new Error(`BiRefNet: kod ${proc.exitCode}: ${proc.stderr.toString()}`);
-  renameSync(`${stem}_cutout.png`, up);
+  cutout(up);
 });
 
 const square = join(out, `${shot}_1024.png`);
@@ -146,7 +186,7 @@ const model = join(out, `${modelName}.glb`);
 await step(model, pixal ? "Pixal3D" : "Trellis", () => {
   // Obraz ma już alfę, więc Trellis (--bg-removal auto) ją zostawia i nie uruchamia BiRefNet.
   const common = ["-m", TRELLIS_MODELS, "--res", values["trellis-res"]!, "-s", values["trellis-seed"]!, "-i", square, "-o", model];
-  const argv = pixal ? [TRELLIS_08, "--model", "pixal3d", "--fov", values.fov!, ...common] : [TRELLIS, ...common];
+  const argv = pixal ? [TRELLIS, "--model", "pixal3d", "--fov", values.fov!, ...common] : [TRELLIS, ...common];
   const proc = Bun.spawnSync(argv);
   const log = join(out, pixal ? "pixal3d.log" : "trellis.log");
   writeFileSync(log, proc.stdout.toString() + proc.stderr.toString());
@@ -155,8 +195,36 @@ await step(model, pixal ? "Pixal3D" : "Trellis", () => {
   if (pixal) rotateGlb(model, [Math.SQRT1_2, 0, 0, Math.SQRT1_2]);
 });
 
+// Rzut na folię, albedo, głębia i wyrównanie zakładają kamerę z przodu; przedmiot w 3/4 bez `--mode asset` kończy się
+// na modelu.
+if (item && shot === "34" && !assetMode) process.exit(0);
+
+// Ujęcie z przodu przedmiotu z rzutu modelu: kamera +Z jak rzut `front` w GUI, model wyśrodkowany w kwadracie.
+const FRONT_SIDE = 1024;
+const canvasPng = join(out, `front_${canvas}.png`);
+const front = join(out, "front.png");
+const frontUp = join(out, "front_up.png");
+if (assetMode) {
+  await step(canvasPng, `płótno z przodu (${canvas})`, () => {
+    const rect = frontCanvas(model, canvas, FRONT_SIDE, canvasPng);
+    writeFileSync(canvasPng.replace(/\.png$/, ".json"), `${JSON.stringify({ side: FRONT_SIDE, rect }, null, 2)}\n`);
+  });
+  await step(front, "ujęcie z przodu", async () => {
+    // Turbo, bo na nim była próba z sejfem (out/safe_front); cfg 1 i 8 kroków z jego ustawień w dyfuzorze.
+    const refImages = [canvasPng, raw];
+    const prompt = FRONT_FROM_CANVAS[canvas];
+    const result = await generate({ model: "qwen-image-2.1-turbo", prompt, width: FRONT_SIDE, height: FRONT_SIDE, seed, refImages, output: front, maxVram: 8 });
+    magick(front, "-alpha", "off", join(out, "front_raw.png"));
+    writeFileSync(join(out, "front.json"), JSON.stringify({ seed, refImages, prompt, command: result.command }, null, 2));
+  });
+  await step(frontUp, "upscale z przodu", async () => {
+    await upscale({ input: join(out, "front_raw.png"), output: frontUp, model: UPSCALER });
+    cutout(frontUp);
+  });
+}
+
 const sheet = join(out, "sheet.png");
-if (shot === "34") {
+if (shot === "34" && !assetMode) {
   await step(sheet, "arkusz", async () => {
     const [width, height] = size(values["sheet-size"]!);
     const prompt = [EDIT, renderPrompt({ style: SLAN_STYLE, subject, rendering: RENDER_SHEET_CHROMA })].join("\n\n");
@@ -170,7 +238,8 @@ if (shot === "34") {
 
 // Obraz rzutów bez światła (albedo.py, domyślnie Marigold): model zdejmuje cieniowanie, do obrazu idzie gładki iloraz
 // jasności, barwa i detal zostają. Opis rzutów, wyrównanie i GUI biorą ten obraz; głębia liczy się z obrazu ze światłem.
-const sheetImage = shot === "front" ? up : sheet;
+const sheetImage = assetMode ? frontUp : shot === "front" ? up : sheet;
+const singleFront = assetMode || shot === "front";
 if (!["marigold", "hunyuan", "none"].includes(values.albedo!)) throw new Error("--albedo: marigold, hunyuan, none");
 const albedoImage = values.albedo === "none" ? sheetImage : join(out, `${basename(sheetImage, ".png")}_albedo.png`);
 await step(albedoImage, `albedo ${values.albedo}`, () => {
@@ -182,7 +251,7 @@ await step(albedoImage, `albedo ${values.albedo}`, () => {
 
 const spec = join(out, `${modelName}.sheet.json`);
 await step(spec, "opis rzutów", () => {
-  const args = shot === "front" ? [albedoImage, spec, "--views", "front"] : [albedoImage, spec];
+  const args = singleFront ? [albedoImage, spec, "--views", "front"] : [albedoImage, spec];
   const proc = Bun.spawnSync(["bun", join(import.meta.dir, "sheet-spec.ts"), ...args]);
   console.log(proc.stdout.toString().trim());
   if (proc.exitCode !== 0) throw new Error(`sheet-spec: ${proc.stderr.toString()}`);
@@ -209,6 +278,9 @@ if (!specJson.depth) {
   writeFileSync(spec, `${JSON.stringify({ ...specJson, depth: depthInfo }, null, 2)}\n`);
   console.log(`opis rzutów: głębia ${depthInfo.width}×${depthInfo.height} → ${spec}`);
 }
+
+// Ujęcie z przodu z rzutu modelu już leży na modelu: bez wyrównania.
+if (assetMode) process.exit(0);
 
 // Obraz rzutów zgięty do sylwetki modelu i wnętrzem do jego tekstury, potem z niskimi częstotliwościami barwy tekstury
 // (align.ts, tone.ts): proporcje modelu Trellisa różnią się od obrazu (palce, podeszwy), szwy i mankiety leżą na nim
