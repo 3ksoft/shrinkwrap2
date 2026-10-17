@@ -9,5 +9,6 @@
   atomicStore(&meshStats.collapses, 0u);
   atomicStore(&meshStats.simplified, 0u);
   atomicStore(&meshStats.repaired, 0u);
+  atomicStore(&meshStats.repairRounds, 0u);
   meshStats.area = 0.0;
   meshStats.volume = 0.0;

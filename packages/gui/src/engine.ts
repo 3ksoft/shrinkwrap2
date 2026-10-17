@@ -77,6 +77,8 @@ export interface FoilStats {
   simplified: number;
   /** Wierzchołki usunięte naprawą przecięć i odwróconych. */
   repaired: number;
+  /** Rundy naprawy, które coś zwinęły; równe limitowi `setRepair` znaczy, że naprawa nie doszła do zbieżności. */
+  repairRounds: number;
   /** Próbki powietrza zamienione w błotko przez naprawę konfiguracji krytycznych. */
   repairs: number;
   /** Skin po podłodze: max(skin, SKIN_FLOOR · h); poniżej błotko przestaje być szczelne. */
@@ -199,7 +201,7 @@ export async function createEngine() {
   let flip = true;
   let collapse = true;
   let simplify = true;
-  /** Rundy naprawy przecięć, igieł i odwróconych na końcu budowy; 0 wyłącza. */
+  /** Najwięcej rund naprawy przecięć, igieł i odwróconych na końcu budowy; 0 wyłącza. */
   let repairRounds = REPAIR_ROUNDS;
   /** Rundy wygładzania powietrza po rzeźbieniu liniami (`smoothAir`); 0 wyłącza. */
   let smoothRounds = CARVE_SMOOTH;

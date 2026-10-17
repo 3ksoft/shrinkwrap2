@@ -55,7 +55,7 @@ watch(collapseOn, (value) => {
   sw?.setCollapse(value);
 });
 /** Rundy naprawy przecięć, igieł i odwróconych kolapsem krawędzi na końcu budowy; 0 wyłącza. */
-const REPAIRS = [0, 1, 2, 3, 4, 6, 8];
+const REPAIRS = [0, 4, 8, 16, 32, 64, 128];
 const repairRounds = ref(REPAIR_ROUNDS);
 watch(repairRounds, (value) => {
   sw?.setRepair(value);
@@ -539,7 +539,7 @@ onUnmounted(() => {
       simplify
       <input v-model="simplifyOn" type="checkbox" />
     </label>
-    <label title="rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build">
+    <label title="at most this many rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build; once a round collapses nothing, the rest change nothing">
       repair
       <select v-model.number="repairRounds">
         <option v-for="n in REPAIRS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
@@ -599,7 +599,7 @@ onUnmounted(() => {
       <div class="title">foil</div>
       <div class="muted">{{ foil.vertCount }} vertices · {{ foil.triCount }} triangles · χ {{ foil.vertCount - foil.edgeCount + foil.triCount }}</div>
       <div class="muted">area {{ foil.area.toFixed(4) }} · volume {{ foil.volume.toFixed(4) }}</div>
-      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · simplified {{ foil.simplified }} · repaired {{ foil.repaired }} · h {{ foil.h.toFixed(4) }}</div>
+      <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · simplified {{ foil.simplified }} · repaired {{ foil.repaired }} in {{ foil.repairRounds }} rounds · h {{ foil.h.toFixed(4) }}</div>
       <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
         gap max {{ foil.gap.max.toFixed(2) }} h · mean {{ foil.gap.mean.toFixed(2) }} h (s {{ (foil.skin / foil.h).toFixed(2) }} h)<template v-if="foil.gap.unreached">
           · <span :style="{ color: COLORS.deep }" title="purple in the target gap display">{{ foil.gap.unreached }} target triangles deeper than the band</span></template>

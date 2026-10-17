@@ -98,6 +98,7 @@ export const $ = scope({
     collapses: "au32",
     simplified: "au32",
     repaired: "au32",
+    repairRounds: "au32",
   },
 
   Quadric: {

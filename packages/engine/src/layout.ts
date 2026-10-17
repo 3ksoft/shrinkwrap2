@@ -45,12 +45,12 @@ export const COLLAPSE_ROUNDS = 3;
  */
 export const SIMPLIFY_ROUNDS = 40;
 /**
- * Rundy naprawy na końcu budowy: kontrola folii, kolaps krawędzi trójkątów przecinających się, igieł i odwróconych
- * (z warunkiem łącza i jakości wachlarza); stałe w `includes/repairFan.wgsl`. Runda zwija jedną krawędź na skupisko
- * (zwycięzcy mają rozłączne wachlarze), a kolaps nie sprawdza geometrii nowego wachlarza, więc przy 16 rundach
- * przecięcia czasem wracają.
+ * Najwięcej rund naprawy na końcu budowy: kontrola folii, kolaps krawędzi trójkątów przecinających się, igieł
+ * i odwróconych (z warunkiem łącza i jakości wachlarza); stałe w `includes/repairFan.wgsl`. Runda zwija jedną
+ * krawędź na skupisko (zwycięzcy mają rozłączne wachlarze). Runda bez kolapsu zostawia siatkę bez zmian, więc kolejne
+ * dają to samo: wynik jest wynikiem zbieżności, o ile `meshStats.repairRounds` (rundy z kolapsem) nie dobił do limitu.
  */
-export const REPAIR_ROUNDS = 8;
+export const REPAIR_ROUNDS = 32;
 /**
  * Owijanie (`wrapStart`, potem WRAP_SUBSTEPS podstepów): krawędzie skrócone do WRAP_SHRINK obecnej długości
  * (`wrapRest`), ssanie w stronę celu (`foilNormals`, `suckFoil`, krok WRAP_SUCTION), WRAP_ITERATIONS iteracji Jacobiego
