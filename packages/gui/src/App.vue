@@ -13,7 +13,7 @@ import { padAtlas, unwrapFoil } from "./atlas";
 import { encodeGlb } from "./glbExport";
 import { Renderer, SHEET_DEPTH_TOLERANCE } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
-import { fitSheetPose, registerSheet, type SheetSpec, type SheetViewRecord } from "./sheet";
+import { fitSheetPose, registerSheet, type SheetPose, type SheetSpec, type SheetViewRecord } from "./sheet";
 import { createActions, createUi, DISPLAYS, OBJECTS, POINTER_HINTS, SELECT_MODES } from "./ui";
 
 type ModelEntry = { set: string; name: string; format: string; url: string; sizeMb: number };
@@ -113,10 +113,15 @@ watch(depthAware, (value) => renderer?.setDepthAware(value));
 const depthTolerance = ref(SHEET_DEPTH_TOLERANCE);
 watch(depthTolerance, (value) => renderer?.setDepthTolerance(value));
 const sheetLarge = ref(false);
-/** Poza rzutu z frontu dopasowana do sylwetki obrazu (`fitSheetPose`) zamiast rejestracji z obwiedni. */
+/**
+ * Poza rzutu z frontu (`fitSheetPose`) zamiast rejestracji z obwiedni: z `sheet.json` (`assets/pose.ts`), a gdy jej tam
+ * nie ma, liczona tutaj po zaznaczeniu. Arkusz z zapisaną pozą włącza ją przy wczytaniu.
+ */
 const fitPose = ref(false);
 const poseInfo = ref("");
-/** Wejście dopasowania pozy bieżącego arkusza i jego wynik (liczony raz na arkusz). */
+const describePose = (p: SheetPose, focal: number, iouBefore: number, iou: number, stored: boolean) =>
+  `pitch ${p.pitch.toFixed(1)}° · yaw ${p.yaw.toFixed(1)}° · roll ${p.roll.toFixed(1)}°${focal > 0 ? " · perspective" : ""} · IoU ${(100 * iouBefore).toFixed(1)} → ${(100 * iou).toFixed(1)} %${stored ? " · from sheet" : ""}`;
+/** Wejście dopasowania pozy bieżącego arkusza i jego wynik (z arkusza albo liczony raz na arkusz). */
 let sheetPose: { base: SheetViewRecord[]; mesh: TargetMesh; bitmap: ImageBitmap; focal: number; fitted: SheetViewRecord[] | null } | null = null;
 async function applyPose() {
   const state = sheetPose;
@@ -136,8 +141,7 @@ async function applyPose() {
     const fit = await fitSheetPose(state.mesh.positions, state.mesh.indices, state.base[0]!, { width: canvas.width, height: canvas.height, data: alpha }, state.focal);
     if (sheetPose !== state) return;
     state.fitted = [fit.view, ...state.base.slice(1)];
-    const { yaw, pitch, roll } = fit.pose;
-    poseInfo.value = `pitch ${pitch.toFixed(1)}° · yaw ${yaw.toFixed(1)}° · roll ${roll.toFixed(1)}°${state.focal > 0 ? " · perspective" : ""} · IoU ${(100 * fit.iouBefore).toFixed(1)} → ${(100 * fit.iou).toFixed(1)} %`;
+    poseInfo.value = describePose(fit.pose, state.focal, fit.iouBefore, fit.iou, false);
   }
   if (fitPose.value) renderer.setSheetViews(state.fitted);
 }
@@ -216,12 +220,19 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
     ? { ...spec.depth, data: Float32Array.from(new Uint16Array(await (await fetch(new URL(spec.depth.file, base))).arrayBuffer()), (v) => v / 65535) }
     : undefined;
   const bitmap = await createImageBitmap(blob);
-  const views = registerSheet(mesh.positions, spec);
+  // Rejestracja z obwiedni (bez zapisanej pozy) jako podstawa; poza z arkusza przez `applyPose`.
+  const stored = spec.views[0]?.pose;
+  const views = registerSheet(mesh.positions, { ...spec, views: spec.views.map(({ pose: _, ...view }) => view) });
   renderer.setSheet({ image: bitmap, views, ...(depth ? { depth } : {}) });
   // Ogniskowa z Depth Pro (px obrazu): perspektywa dopasowania pozy; bez niej rzut ortograficzny.
   const fov = spec.depth?.fov ?? spec.views[0]?.fov;
   const focal = spec.depth?.focal ?? (fov ? bitmap.width / 2 / Math.tan((fov * Math.PI) / 360) : 0);
-  sheetPose = { base: views, mesh, bitmap, focal, fitted: null };
+  // Obraz wyrównany (`alignedFrom`, `assets/align.ts`) jest już zgięty do sylwetki przy tej rejestracji; poza by go rozjechała.
+  sheetPose = spec.alignedFrom ? null : { base: views, mesh, bitmap, focal, fitted: stored ? registerSheet(mesh.positions, spec) : null };
+  if (stored) {
+    poseInfo.value = describePose(stored, stored.focal, stored.iouBefore, stored.iou, true);
+    fitPose.value = true;
+  }
   void applyPose();
   sheetAvailable.value = true;
   sheetPreview.value = {
@@ -619,7 +630,7 @@ onUnmounted(() => {
         original
         <input v-model="sheetOriginal" type="checkbox" />
       </label>
-      <label title="fit the front camera (yaw, pitch, roll, scale, offset; perspective from the Depth Pro field of view) to the image silhouette instead of the bounding-box registration">
+      <label v-if="!sheetPreview.original" title="fit the front camera (yaw, pitch, roll, scale, offset; perspective from the Depth Pro field of view) to the image silhouette instead of the bounding-box registration">
         fit pose
         <input v-model="fitPose" type="checkbox" />
       </label>

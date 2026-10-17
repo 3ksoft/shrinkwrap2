@@ -261,7 +261,7 @@ await step(spec, "opis rzutów", () => {
 // z głębią folii i nie rzutuje tam, gdzie się nie zgadzają (pasmo włosów na obrazie przed czołem, którego model nie ma),
 // a align.ts dopasowuje obraz także przepływem z głębi. Depth Anything (depth.ts) dawał rozmytą głębię z otoczką w tło.
 const depth = join(out, `${basename(sheetImage, ".png")}_depthpro.bin`);
-let depthInfo: { file: string; width: number; height: number } | undefined;
+let depthInfo: { file: string; width: number; height: number; fov?: number; focal?: number; near?: number; far?: number } | undefined;
 await step(depth, "głębia", () => {
   const proc = Bun.spawnSync(["uv", "run", "-q", "--project", ML_PROJECT, "python", join(import.meta.dir, "depth-pro.py"), sheetImage, depth, "1536"]);
   if (proc.exitCode !== 0) throw new Error(`depth: ${proc.stderr.toString()}`);
@@ -277,6 +277,14 @@ if (!specJson.depth) {
   })();
   writeFileSync(spec, `${JSON.stringify({ ...specJson, depth: depthInfo }, null, 2)}\n`);
   console.log(`opis rzutów: głębia ${depthInfo.width}×${depthInfo.height} → ${spec}`);
+}
+
+// Poza rzutu z frontu (`pose.ts`): generator rysuje ujęcie z przodu z innej kamery niż płótno (typewriter: z góry
+// o 13°), więc kąty, skala, środek i perspektywa z Depth Pro idą do `sheet.json` z sylwetki, raz, przed GUI.
+if (assetMode && !JSON.parse(readFileSync(spec, "utf8")).views[0]?.pose) {
+  const proc = Bun.spawnSync(["bun", join(import.meta.dir, "pose.ts"), spec, model]);
+  console.log(proc.stdout.toString().trim());
+  if (proc.exitCode !== 0) throw new Error(`pose: ${proc.stderr.toString()}`);
 }
 
 // Ujęcie z przodu z rzutu modelu już leży na modelu: bez wyrównania.

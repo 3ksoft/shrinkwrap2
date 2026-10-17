@@ -20,6 +20,11 @@ export interface SheetSpec {
     fov?: number;
     /** Rejestracja perspektywiczna z `assets/perspective.ts`: zastępuje dopasowanie ortograficzne z obwiedni. */
     perspective?: { distance: number; scale: number; pixel: [number, number]; plane: [number, number] };
+    /**
+     * Poza z `assets/pose.ts` (`fitSheetPose`): zastępuje rejestrację z obwiedni i `perspective`; `focal` (px obrazu,
+     * 0 ortograficznie) i IoU sylwetek przed i po dopasowaniu zapisane razem z nią.
+     */
+    pose?: SheetPose & { focal: number; iouBefore: number; iou: number };
   }[];
   /**
    * Głębia obrazu (`assets/depth-pro.py`): uint16 LE, 0 najdalej, 65535 najbliżej, w siatce obrazu, liniowa w odległości
@@ -60,6 +65,11 @@ export function registerSheet(positions: Float32Array, spec: SheetSpec): SheetVi
   return Array.from({ length: SHEET_VIEWS }, (_, k) => {
     const view = spec.views[k];
     if (!view) return DISABLED;
+    if (view.pose) {
+      const { pose, ...rest } = view;
+      const base = registerSheet(positions, { ...spec, views: spec.views.map((v, j) => (j === k ? rest : v)) })[k]!;
+      return poseView(base, pose, pose.focal);
+    }
     const l = Math.hypot(...view.camera);
     const forward: Vec3 = [-view.camera[0] / l, -view.camera[1] / l, -view.camera[2] / l];
     const r = cross(forward, [0, 1, 0]);

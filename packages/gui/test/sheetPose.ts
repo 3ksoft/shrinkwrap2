@@ -2,7 +2,7 @@
 // w lewo, gałka z prawej: sylwetka nie ma symetrii, więc znak kątów jest rozstrzygnięty). Maska obrazu to sylwetka
 // celu w znanej pozie, rasteryzowana pełnymi trójkątami (`assets/align.ts`) w siatce obrazu; start z rejestracji
 // z obwiedni jak w GUI. Oczekiwane: kąty pozy do POSE_ANGLE, piksel środka do POSE_PIXEL, IoU ≥ 0.99. Kontrola: obraz
-// z przodu bez obrotu zostaje bez obrotu. Bez GPU.
+// z przodu bez obrotu zostaje bez obrotu. Poza zapisana w opisie rzutu daje przez `registerSheet` ten sam rzut. Bez GPU.
 import { rasterize } from "../../assets/align";
 import { fitSheetPose, poseView, registerSheet, sheetPixel, type SheetPose, type SheetSpec, type Vec3 } from "../src/sheet";
 
@@ -50,6 +50,13 @@ async function run(label: string, truth: SheetPose, focal: number) {
   const start = registerSheet(target.positions, spec)[0]!;
   const fit = await fitSheetPose(target.positions, target.indices, start, { width: SIZE, height: SIZE, data: mask.map((v) => v * 255) }, focal);
   const { pose } = fit;
+  // Poza zapisana w opisie rzutu (`assets/pose.ts`) daje przez `registerSheet` ten sam rzut co dopasowanie.
+  const stored = registerSheet(target.positions, { ...spec, views: [{ ...spec.views[0]!, pose: { ...pose, focal, iouBefore: fit.iouBefore, iou: fit.iou } }] })[0]!;
+  const drift = Math.max(...Array.from({ length: target.positions.length / 3 }, (_, i) => {
+    const [a, b] = [sheetPixel(stored, target.positions[3 * i]!, target.positions[3 * i + 1]!, target.positions[3 * i + 2]!), sheetPixel(fit.view, target.positions[3 * i]!, target.positions[3 * i + 1]!, target.positions[3 * i + 2]!)];
+    return Math.hypot(a[0] - b[0], a[1] - b[1]);
+  }));
+  check(drift < 1e-6, `${label}: poza z opisu rzutu jak dopasowanie (różnica ${drift.toExponential(1)} px)`);
   const angle = Math.max(Math.abs(pose.yaw - truth.yaw), Math.abs(pose.pitch - truth.pitch), Math.abs(pose.roll - truth.roll));
   const pixel = Math.hypot(pose.pixel[0] - truth.pixel[0], pose.pixel[1] - truth.pixel[1]);
   check(
