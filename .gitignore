@@ -4,3 +4,6 @@ dist/
 .direnv/
 
 packages/assets/out/
+
+issues/
+.codegraph/
