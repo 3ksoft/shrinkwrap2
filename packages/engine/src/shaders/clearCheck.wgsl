@@ -11,4 +11,6 @@
     atomicStore(&checkStats.shortEdges, 0u);
     atomicStore(&checkStats.folds, 0u);
     atomicStore(&checkStats.sharpFolds, 0u);
+    atomicStore(&checkStats.maxDegree, 0u);
+    atomicStore(&checkStats.highDegree, 0u);
   }

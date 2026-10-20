@@ -35,6 +35,8 @@ export const PULL_ROUNDS = 4;
 export const RELAX_ROUNDS = 4;
 /** Rundy flipów krawędzi po relaksacji (każda: krawędź → trójkąty, kandydaci, flipy, nowe CSR). */
 export const FLIP_ROUNDS = 3;
+/** Rundy flipów wzdłuż grani po owijaniu (`proposeCrease`; każda: krawędź → trójkąty, sąsiedzi trójkątów, kandydaci, flipy, nowe CSR). */
+export const CREASE_ROUNDS = 4;
 /** Kolaps krawędzi krótszych niż COLLAPSE_EDGE · h (ta sama liczba w `includes/collapse.wgsl`), rundy z kompaktowaniem. */
 export const COLLAPSE_EDGE = 0.1;
 export const COLLAPSE_ROUNDS = 3;
@@ -44,6 +46,8 @@ export const COLLAPSE_ROUNDS = 3;
  * rundy ma całe otoczenie obu końców dla siebie, więc runda zwija najwyżej ok. 3 % wierzchołków.
  */
 export const SIMPLIFY_ROUNDS = 40;
+/** Najwyższy stopień wierzchołka po kolapsie upraszczania (ta sama liczba w `includes/simplify.wgsl`). */
+export const SIMPLIFY_DEGREE = 10;
 /**
  * Najwięcej rund naprawy na końcu budowy: kontrola folii, kolaps krawędzi trójkątów przecinających się, igieł
  * i odwróconych (z warunkiem łącza i jakości wachlarza); stałe w `includes/repairFan.wgsl`. Runda zwija jedną
@@ -58,6 +62,12 @@ export const REPAIR_ROUNDS = 32;
  */
 export const WRAP_SUBSTEPS = 40;
 export const WRAP_ITERATIONS = 8;
+/** Offset owijania na krawędź (`Params.pullEdge`, przełącznik w GUI): offset wierzchołka najmniej tyle średniej długości jego krawędzi. */
+export const WRAP_EDGE_OFFSET = 0.25;
+/** Rundy dociągania odwzorowaniem offsetu (`mapGoal`, `mapStep`, `commitRelax`). */
+export const MAP_ROUNDS = 24;
+/** Rundy wygładzania skali długości do offsetu na krawędź (`spreadScale`, `commitScale`). */
+export const WRAP_SCALE_ROUNDS = 8;
 /**
  * Kubełki celu do dokładnego najbliższego punktu: kostki TARGET_BIN³ komórek, w każdej trójkąty celu bliższe niż
  * TARGET_REACH · h (prostopadłościanem); wspólna tablica list ma TARGET_BIN_ENTRIES wpisów. Te same liczby w
@@ -224,6 +234,7 @@ export const SHADER_NAMES = [
   "clearFlips",
   "linkEdges",
   "proposeFlips",
+  "proposeCrease",
   "claimFlips",
   "applyFlips",
   "proposeCollapse",
@@ -270,6 +281,12 @@ export const SHADER_NAMES = [
   "clearChord",
   "measureChord",
   "wrapStart",
+  "edgeScale",
+  "spreadScale",
+  "commitScale",
+  "wrapOffset",
+  "mapGoal",
+  "mapStep",
   "wrapRest",
   "foilNormals",
   "suckFoil",
@@ -286,7 +303,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "mirror", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "mirror", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "crease", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {

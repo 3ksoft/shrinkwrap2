@@ -7,6 +7,10 @@ import {
   ADAPT_LEVELS,
   ADAPT_TOLERANCE,
   PULL_OFFSET,
+  WRAP_EDGE_OFFSET,
+  WRAP_SCALE_ROUNDS,
+  CREASE_ROUNDS,
+  MAP_ROUNDS,
   PULL_ROUNDS,
   RELAX_ROUNDS,
   COLLAPSE_ROUNDS,
@@ -87,7 +91,7 @@ export interface FoilStats {
   /** Odległość od celu do folii od strony celu, w h: maksimum, średnia ważona polem, trójkąty celu głębiej niż pas. */
   gap: { max: number; mean: number; unreached: number };
   /** Kontrola siatki: pary trójkątów, które się przecinają, igły, najgorsza jakość, przepełnione kubełki. */
-  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number; shortEdges: number; folds: number; sharpFolds: number };
+  check: { intersections: number; needles: number; minQuality: number; binOverflow: number; flipped: number; adjacencyErrors: number; shortEdges: number; folds: number; sharpFolds: number; maxDegree: number; highDegree: number };
   /** Odległość wierzchołków folii z masą od celu w h (dokładnie do zasięgu kubełków celu), wierzchołki bez masy po owijaniu, przepełnienie kubełków celu. */
   contact: { min: number; max: number; frozen: number; binOverflow: number };
   /** Pokrycie: pole folii w koszykach log₂(pole widocznego celu najbliższego trójkątowi / pole trójkąta), COVER_HIST_BINS na [−COVER_HIST_LOG2, COVER_HIST_LOG2]; pokrycie 0 w pierwszym. */
@@ -115,6 +119,7 @@ type ParamsRecord = {
   viewCone: number;
   adaptTolerance: number;
   pullOffset: number;
+  pullEdge: number;
   carveDepth: number;
   cutNormal: [number, number, number];
   cutOffset: number;
@@ -181,6 +186,7 @@ export async function createEngine() {
     viewCone: VIEW_CONE,
     adaptTolerance: ADAPT_TOLERANCE,
     pullOffset: PULL_OFFSET,
+    pullEdge: 0,
     carveDepth: CARVE_DEPTH,
     cutNormal: [0, 0, 0],
     cutOffset: 0,
@@ -195,6 +201,10 @@ export async function createEngine() {
   let pull = false;
   /** Dociąganie owijaniem przed upraszczaniem (ssanie, naciąg, kontakt) zamiast kroku do najbliższego punktu celu. */
   let wrap = true;
+  /** Owijanie odwzorowaniem offsetu (`mapGoal`, `mapStep`) zamiast dynamiki (naciąg, ssanie). */
+  let map = false;
+  /** Flipy wzdłuż grani po owijaniu (`proposeCrease`), przed upraszczaniem. */
+  let crease = false;
   /** Relaksacja styczna po dociągnięciu: wyrównuje trójkąty po powierzchni offsetu. */
   let relax = true;
   /** Flipy krawędzi spłaszczonych trójkątów po relaksacji, potem druga relaksacja. */
@@ -470,9 +480,24 @@ export async function createEngine() {
           };
           const wrapping = () => {
             pass.run(programs.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            // Offset kontaktu: bazowy albo z wygładzonej skali długości krawędzi (`params.pullEdge`).
+            pass.run(programs.edgeScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            for (let round = 0; round < WRAP_SCALE_ROUNDS; round++) {
+              pass.run(programs.spreadScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.commitScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+            pass.run(programs.wrapOffset, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
             pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-            for (let step = 0; step < WRAP_SUBSTEPS; step++) {
+            // Odwzorowanie offsetu: rundy celu, kroku z kontrolą wachlarza i kontaktu cięciw, bez naciągu i ssania.
+            for (let round = 0; map && round < MAP_ROUNDS; round++) {
+              pass.run(programs.mapGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.mapStep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+            for (let step = 0; !map && step < WRAP_SUBSTEPS; step++) {
               pass.run(programs.wrapRest, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
               pass.run(programs.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
               pass.run(programs.suckFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
@@ -490,6 +515,19 @@ export async function createEngine() {
           // Dociąganie na offset owijaniem (przed upraszczaniem) albo krokiem do najbliższego punktu.
           const nearest = pull && !wrap;
           if (pull && wrap) wrapping();
+          // Flipy wzdłuż grani: przekątne przecinające grań na skos stają się krawędziami grani (krawędź → trójkąty,
+          // sąsiedzi trójkątów, kandydaci, flipy, nowe CSR).
+          if (pull && wrap && crease) {
+            for (let round = 0; round < CREASE_ROUNDS; round++) {
+              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.proposeCrease, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              adjacency();
+            }
+          }
           if (!nearest && simplify) simplification();
           if (pull && wrap && simplify) settle();
           if (nearest) {
@@ -706,6 +744,22 @@ export async function createEngine() {
         params.pullOffset = offset;
         writeParams();
       }
+    },
+
+    /** Owijanie odwzorowaniem offsetu zamiast dynamiki od następnego `buildFoil`. */
+    setMap(value: boolean): void {
+      map = value;
+    },
+
+    /** Flipy wzdłuż grani po owijaniu od następnego `buildFoil`. */
+    setCrease(value: boolean): void {
+      crease = value;
+    },
+
+    /** Offset owijania najmniej WRAP_EDGE_OFFSET średniej długości krawędzi wierzchołka od następnego `buildFoil`. */
+    setPullEdge(value: boolean): void {
+      params.pullEdge = value ? WRAP_EDGE_OFFSET : 0;
+      writeParams();
     },
 
     /** Dociąganie owijaniem zamiast krokiem do najbliższego punktu od następnego `buildFoil` (gdy dociąganie włączone). */

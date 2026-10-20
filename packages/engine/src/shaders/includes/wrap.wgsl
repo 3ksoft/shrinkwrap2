@@ -1,16 +1,17 @@
 // Owijanie: kontakt wierzchołka folii z celem.
 
 /**
- * Wierzchołek `i` po ruchu z `src` do `to`. Krok najwyżej do połowy offsetu od celu (od odległości z ostatniego
- * kontaktu, `wrapVerts.dist`): odległość od celu jest 1-Lipschitz, więc taki krok nie przechodzi przez cel. Potem
+ * Wierzchołek `i` po ruchu z `src` do `to`. Krok najwyżej do połowy offsetu wierzchołka (`wrapVerts.offset`, z
+ * `wrapOffset`) od celu (od odległości z ostatniego kontaktu, `wrapVerts.dist`): odległość od celu jest 1-Lipschitz, więc
+ * taki krok nie przechodzi przez cel. Potem
  * odległość od celu (`nearestOnTarget`) przycięta do [offset, `wrapVerts.bound`]: folia nie wchodzi bliżej celu niż
  * offset i nie odchodzi dalej, niż leżała na początku (nie wychodzi z rowków, które błotko wypełniło), chyba że
  * `lift`: wtedy górna granica rośnie do nowej odległości. Dalej od celu niż zasięg kubełków odległość jest nieznana
  * i nic się nie przycina. Wierzchołek bliżej ściany odcięcia niż celu idzie na ścianę (`cutGap`).
  */
 fn wrapContact(i: u32, src: vec3f, to: vec3f, lift: bool) -> vec3f {
-    let offset = params.pullOffset * params.h;
     let w = wrapVerts[i];
+    let offset = w.offset;
     var p = to;
     let room = max(w.dist - 0.5 * offset, 0.0);
     let step = length(to - src);

@@ -1,4 +1,5 @@
-  // Kontakt cięciw: środki boków i środek trójkąta mają leżeć co najmniej offset od celu, jak wierzchołki.
+  // Kontakt cięciw: środki boków i środek trójkąta mają leżeć co najmniej offset od celu, jak wierzchołki. Offset próbki
+  // to offset wierzchołków (`wrapOffset`, kopia w `wrapPush`) z wagami barycentrycznymi.
   // Najgorsza próbka bliżej niż offset pcha wierzchołki o wektor braku (od celu w próbce) z wagą barycentryczną przez
   // największą wagę (próbka w środku boku przesuwa oba końce o cały brak); `pushFoil` uśrednia pchnięcia trójkątów.
   // Próbka po stronie celu względem normalnej trójkąta (cięciwa przez brzeg cienkiej blachy między arkuszami folii z
@@ -11,7 +12,6 @@
   let n = cross(b - a, c - a);
   if (dot(n, n) < 1e-24) { return; }
   let normal = normalize(n);
-  let offset = params.pullOffset * params.h;
   let weights = array<vec3f, 4>(vec3f(0.5, 0.5, 0.0), vec3f(0.0, 0.5, 0.5), vec3f(0.5, 0.0, 0.5), vec3f(1.0 / 3.0));
   var worst = 0.0;
   var push = vec3f(0.0);
@@ -20,6 +20,7 @@
     let w = weights[k];
     let p = w.x * a + w.y * b + w.z * c;
     let near = nearestOnTarget(p);
+    let offset = w.x * wrapPush[t.a].offset + w.y * wrapPush[t.b].offset + w.z * wrapPush[t.c].offset;
     // Próbka bliżej ściany odcięcia niż celu należy do zaślepki: cel za przekrojem jej nie odpycha.
     if (near.w < 1e-12 || cutGap(p) < near.w || dot(p - near.xyz, normal) <= 0.0) { continue; }
     let dir = (p - near.xyz) / near.w;

@@ -4,12 +4,12 @@
 // ma płaską powierzchnię offsetu (fala znosi się do ok. 0.03 h), więc owinięta folia nie może mieć na niej więcej
 // załamań niż na gładkim sześcianie. Dociąganie do najbliższego punktu jest punktem odniesienia.
 import { CHECK_BIN, CELL_GROUP, GAP_HIST_BINS, GAP_HIST_MAX, LIMITS, PULL_OFFSET, VIS_HIST_AREA_SCALE, wideWorkgroups } from "../src/layout";
-import { buildMud, buildSurface, bumpyBox, cube, device, p, r, run, shapes, tube, wrapPasses, type Mesh, type PassBody, type Timing } from "./common";
+import { buildMud, buildSurface, bumpyBox, cube, device, mapPasses, p, r, run, shapes, tube, wrapPasses, type Mesh, type PassBody, type Timing } from "./common";
 
 // Skin jak w GUI: sama podłoga 0.6 h.
 const SKIN = 1e-9;
 const f32 = (bits: number) => new Float32Array(new Uint32Array([bits]).buffer)[0]!;
-type Mode = "skin" | "pull" | "wrap";
+type Mode = "skin" | "pull" | "wrap" | "map";
 
 async function foil(mesh: Mesh, res: number, mode: Mode) {
   const timing: Timing = new Map();
@@ -19,6 +19,7 @@ async function foil(mesh: Mesh, res: number, mode: Mode) {
   await buildSurface(timing, res, 0, mode === "pull", mode === "pull", mode === "pull");
   const t0 = performance.now();
   if (mode === "wrap") await run(timing, wrapPasses());
+  if (mode === "map") await run(timing, mapPasses());
   await device.queue.onSubmittedWorkDone();
   const ms = performance.now() - t0;
   const cells = Math.ceil(res / CELL_GROUP);
@@ -58,7 +59,7 @@ async function foil(mesh: Mesh, res: number, mode: Mode) {
     gapMean: mean,
     contactMin: f32(contact.minDist) / h,
     contactMax: f32(contact.maxDist) / h,
-    frozen: mode === "wrap" ? contact.frozen : 0,
+    frozen: mode === "wrap" || mode === "map" ? contact.frozen : 0,
     binOverflow: contact.binOverflow,
     intersections: check.intersections!,
     flipped: check.flipped!,
@@ -84,10 +85,11 @@ for (const res of [64, 128]) {
   // Pofalowany sześcian tylko przy 64: przy 128 ma 7 mln trójkątów celu.
   for (const shape of [shapes.sphere, smooth, ...(res === 64 ? [bumpy] : []), shapes.merged, { name: "tube", mesh: () => tube(0.5, 0.25, 0.8) }]) {
     const mesh = shape.mesh(0.02);
-    for (const mode of ["skin", "pull", "wrap"] as const) {
+    for (const mode of ["skin", "pull", "wrap", "map"] as const) {
       const s = await foil(mesh, res, mode);
       folds.set(`${shape.name} ${mode}`, s.folds);
       let ok = s.adjacencyErrors === 0 && s.binOverflow === 0 && s.chi === 2 - (shape.name === "tube" ? 2 : 0);
+      if (mode === "map") ok &&= s.intersections === 0 && s.flipped === 0;
       if (mode === "wrap") {
         ok &&= s.intersections === 0 && s.flipped === 0;
         // Sfera: wierzchołki na offsecie, podniesione najwyżej o ugięcie cięciw (kontakt cięciw), ok. l² / 6R ≈ 0.01 h.

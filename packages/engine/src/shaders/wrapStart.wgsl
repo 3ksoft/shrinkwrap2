@@ -1,6 +1,6 @@
   // Początek owijania: wierzchołek, który dociąganie by przesunęło (jest kierunek na zewnątrz, nie leży przy
   // ścianie z naprawy ani z wypełniania zakrytego, ani na ścianie wyrzeźbionej z rzutów), dostaje masę 1 i swoją
-  // odległość od celu jako górną granicę kontaktu (`wrapVerts.bound`). Reszta ma masę 0 i stoi. Odległość z
+  // odległość od celu jako górną granicę kontaktu (`wrapVerts.bound`), a offset kontaktu to `params.pullOffset` (podnosi go `wrapOffset`). Reszta ma masę 0 i stoi. Odległość z
   // ostatniego kontaktu (`dist`) to połowa offsetu: pierwszy kontakt nie ma zapasu na krok i dopiero ją mierzy.
   let id = gid.y * nwg.x * 64u + gid.x;
   if (id >= atomicLoad(&counts.vertCount)) { return; }
@@ -8,7 +8,8 @@
   v.prevPos = v.pos;
   v.iterPos = v.pos;
   v.invMass = 0.0;
-  var w = WrapVertex(vec3f(0.0), 0.0, 0.5 * params.pullOffset * params.h);
+  let offset = params.pullOffset * params.h;
+  var w = WrapVertex(vec3f(0.0), 0.0, 0.5 * offset, offset, 0.0);
   // Wierzchołek bliżej ściany odcięcia niż celu (zaślepka) jest ruchomy: kontakt (`wrapContact`) trzyma go na ścianie.
   let near = nearestTargetPoint(v.pos);
   if (cutGap(v.pos) < select(1e30, distance(v.pos, near.xyz), near.w != 0.0)) {

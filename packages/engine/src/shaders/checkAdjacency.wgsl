@@ -1,5 +1,6 @@
   // Kontrola CSR: każda krawędź na liście obu końców, a na liście końca a dokładnie jedna krawędź do b
-  // (zdublowana krawędź to nierozmaitość, np. po złym flipie).
+  // (zdublowana krawędź to nierozmaitość, np. po złym flipie). Stopień wierzchołka liczy pierwsza krawędź
+  // jego listy: najwyższy i liczba wierzchołków powyżej SIMPLIFY_DEGREE.
   let k = gid.y * nwg.x * 64u + gid.x;
   if (k >= atomicLoad(&counts.edgeCount)) { return; }
   let a = edges[k].a;
@@ -16,4 +17,8 @@
       if ((e.a == v && e.b == other) || (e.a == other && e.b == v)) { same++; }
     }
     if (!found || same != 1u) { atomicAdd(&checkStats.adjacencyErrors, 1u); }
+    if (adj.count > 0u && vertEdges[adj.start] == k) {
+      atomicMax(&checkStats.maxDegree, adj.count);
+      if (adj.count > SIMPLIFY_DEGREE) { atomicAdd(&checkStats.highDegree, 1u); }
+    }
   }

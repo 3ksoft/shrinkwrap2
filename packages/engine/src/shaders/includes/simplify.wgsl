@@ -5,3 +5,5 @@ const SIMPLIFY_NORMAL: f32 = 0.7;
 const SIMPLIFY_QUALITY: f32 = 0.2;
 /** Środki nowych trójkątów i ich krawędzi zostają co najmniej o tyle offsetu dociągania od celu. */
 const SIMPLIFY_CLEARANCE: f32 = 0.5;
+/** Najwyższy stopień wierzchołka po kolapsie: wachlarz zostaje krótki, bez długich promieni z jednego punktu. */
+const SIMPLIFY_DEGREE: u32 = 10u;

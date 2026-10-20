@@ -44,6 +44,21 @@ const wrapOn = ref(true);
 watch(wrapOn, (value) => {
   sw?.setWrap(value);
 });
+/** Offset owijania najmniej ułamek średniej długości krawędzi wierzchołka (grań nie zsuwa się w fazę). */
+const edgeOn = ref(false);
+watch(edgeOn, (value) => {
+  sw?.setPullEdge(value);
+});
+/** Owijanie odwzorowaniem offsetu (bez ruchu stycznego) zamiast dynamiki. */
+const mapOn = ref(false);
+watch(mapOn, (value) => {
+  sw?.setMap(value);
+});
+/** Flipy wzdłuż grani po owijaniu. */
+const creaseOn = ref(false);
+watch(creaseOn, (value) => {
+  sw?.setCrease(value);
+});
 /** Relaksacja styczna po dociągnięciu. */
 const relaxOn = ref(true);
 watch(relaxOn, (value) => {
@@ -164,7 +179,7 @@ const mirrorOn = ref(false);
 watch(mirrorOn, (value) => sw?.setMirror(value));
 /** Ustawienia budowy: folia jest nieaktualna, gdy różnią się od tych, z którymi ją zbudowano. */
 const settingsKey = computed(() =>
-  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value]),
+  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, mapOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value]),
 );
 const cutKey = computed(() => JSON.stringify([res.value, cutSide.value, cutAt.value]));
 const builtKey = ref("");
@@ -440,6 +455,9 @@ onMounted(async () => {
     sw.setAdaptive(meshKind.value === "adaptive");
     sw.setPull(pullOffset.value);
     sw.setWrap(wrapOn.value);
+    sw.setPullEdge(edgeOn.value);
+    sw.setCrease(creaseOn.value);
+    sw.setMap(mapOn.value);
     sw.setRelax(relaxOn.value);
     sw.setCollapse(collapseOn.value);
     sw.setRepair(repairRounds.value);
@@ -578,6 +596,18 @@ onUnmounted(() => {
       wrap
       <input v-model="wrapOn" type="checkbox" />
     </label>
+    <label v-if="pullOffset !== null && wrapOn" title="map each vertex onto its offset from the exact nearest target point (fan-checked steps and chord contact) instead of suction and shrinking tension: no tangential sliding">
+      map
+      <input v-model="mapOn" type="checkbox" />
+    </label>
+    <label v-if="pullOffset !== null && wrapOn" title="wrap offset at least a fraction of the vertex mean edge length: with edges much longer than the offset the crease slides into a chamfer">
+      edge
+      <input v-model="edgeOn" type="checkbox" />
+    </label>
+    <label v-if="pullOffset !== null && wrapOn" title="after wrapping, flip edges that cross a crease diagonally so the crease runs along mesh edges">
+      crease
+      <input v-model="creaseOn" type="checkbox" />
+    </label>
     <label v-if="pullOffset !== null && !wrapOn" title="tangential relaxation after pulling: evens out triangles on the offset surface">
       relax
       <input v-model="relaxOn" type="checkbox" />
@@ -667,7 +697,8 @@ onUnmounted(() => {
         <span :style="{ color: COLORS.intersection }" title="red: pairs of foil triangles without a shared vertex that cross each other">■ self-intersections {{ foil.check.intersections }}</span> ·
         <span :style="{ color: COLORS.flipped }" title="purple: triangles facing into the target (against the distance field), e.g. chords cutting through it">■ flipped {{ foil.check.flipped }}</span> ·
         <span :style="{ color: COLORS.needle }" title="orange: quality 4√3·area/Σ edge² below 0.1">■ needles {{ foil.check.needles }}</span> ·
-        <span title="triangles with an edge shorter than 0.05 h (not colored, mostly needles too)">short edges {{ foil.check.shortEdges }}</span> · worst quality {{ foil.check.minQuality.toFixed(3) }}
+        <span title="triangles with an edge shorter than 0.05 h (not colored, mostly needles too)">short edges {{ foil.check.shortEdges }}</span> · worst quality {{ foil.check.minQuality.toFixed(3) }} ·
+        <span title="vertex degree (triangles around a vertex): highest, and vertices above 10">degree max {{ foil.check.maxDegree }} · above 10 {{ foil.check.highDegree }}</span>
       </div>
       <div class="muted">
         <span title="edges whose two triangles differ by more than 60° / 90°">folds {{ foil.check.folds }} · sharp {{ foil.check.sharpFolds }}</span> ·

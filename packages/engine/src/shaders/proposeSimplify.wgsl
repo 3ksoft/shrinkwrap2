@@ -1,6 +1,6 @@
   // Kandydat upraszczania: kolaps krawędzi (a, b) z trójkątami (a, b, c), (b, a, d) do punktu m z `edgeCost`.
   // Warunek łącza (wspólni sąsiedzi a i b to tylko c i d), stopnie (c i d ≥ 5, bo w rundzie tracą najwyżej
-  // połowę krawędzi; nowy wierzchołek ≥ 3), a każdy
+  // połowę krawędzi; nowy wierzchołek ≥ 3 i ≤ SIMPLIFY_DEGREE), a każdy
   // trójkąt wachlarzy a i b po przeniesieniu do m: normalna obraca się najwyżej do SIMPLIFY_NORMAL, jakość nie
   // spada poniżej min(SIMPLIFY_QUALITY, dawna), a środek trójkąta i środki jego krawędzi przy m leżą co najmniej
   // SIMPLIFY_CLEARANCE · offset dociągania od celu (cięciwa nie wchodzi w cel). Klucz (tańszy wyżej, hash m)
@@ -18,7 +18,7 @@
   let d = x1[3u - cornerOf(x1, e.a) - cornerOf(x1, e.b)];
   let degA = fanSize(t0, e.a);
   let degB = fanSize(t0, e.b);
-  if (degA > FAN_MAX || degB > FAN_MAX || degA + degB < 7u || fanSize(t0, c) < 5u || fanSize(t1, d) < 5u) { return; }
+  if (degA > FAN_MAX || degB > FAN_MAX || degA + degB < 7u || degA + degB > SIMPLIFY_DEGREE + 4u || fanSize(t0, c) < 5u || fanSize(t1, d) < 5u) { return; }
   // Warunek łącza: sąsiad a (poza b, c, d) nie może być sąsiadem b.
   var cur = t0;
   for (var n = 0u; n < degA; n++) {

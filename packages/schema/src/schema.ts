@@ -53,6 +53,7 @@ export const $ = scope({
     viewCone: "f32",
     adaptTolerance: "f32",
     pullOffset: "f32",
+    pullEdge: "f32",
     carveDepth: "f32",
     cutNormal: "vec3f",
     cutOffset: "f32",
@@ -181,12 +182,16 @@ export const $ = scope({
     shortEdges: "au32",
     folds: "au32",
     sharpFolds: "au32",
+    maxDegree: "au32",
+    highDegree: "au32",
   },
 
   WrapVertex: {
     normal: "vec3f",
     bound: "f32",
     dist: "f32",
+    offset: "f32",
+    scale: "f32",
   },
 
   WrapPush: {
@@ -194,6 +199,7 @@ export const $ = scope({
     y: "ai32",
     z: "ai32",
     count: "au32",
+    offset: "f32",
   },
 
   ContactStats: {
