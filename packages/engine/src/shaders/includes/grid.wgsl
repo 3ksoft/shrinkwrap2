@@ -15,6 +15,11 @@ fn cutCell(c: vec3<u32>) -> bool {
     return dot(n, cellCenter(c)) > params.cutOffset;
 }
 
+/** Komórka za płaszczyzną z pokrywką (`cutLid`): dla floodu ściana, powietrze nie wchodzi od strony odciętej. */
+fn lidCell(c: vec3<u32>) -> bool {
+    return params.cutLid != 0u && cutCell(c);
+}
+
 /**
  * Ściana odcięcia wzdłuż n (n · x): ściana voxela między ostatnią komórką zachowaną a pierwszą odciętą, tam leży zaślepka. Środki
  * komórek wzdłuż n leżą co h od n · (origin + h/2) (normalna osiowa).

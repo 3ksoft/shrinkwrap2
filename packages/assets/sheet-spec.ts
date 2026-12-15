@@ -8,17 +8,19 @@
  *
  *   bun sheet-spec.ts out/arkusz.png out/model.sheet.json [--views front,back,right] [--count 3]
  *
- * Kamery (od modelu do kamery, glTF: przód +Z, lewy bok postaci +X): front, back, left, right.
+ * Kamery (od modelu do kamery, glTF: przód +Z, lewy bok postaci +X): front, back, left, right i 34 (ujęcie 3/4 z góry,
+ * yaw 45°, pitch 30°: tylko start szerokiego przeglądu pozy w `pose.ts`).
  */
 import { basename, dirname, relative } from "node:path";
 import { parseArgs } from "node:util";
 
-const MAGICK = "/nix/store/i22x77kkpiss54gc4xrddx5kv7bk8inf-imagemagick-7.1.2-31/bin/magick";
+import { MAGICK } from "./alpha";
 const CAMERAS: Record<string, [number, number, number]> = {
   front: [0, 0, 1],
   back: [0, 0, -1],
   left: [1, 0, 0],
   right: [-1, 0, 0],
+  "34": [Math.SQRT1_2 * Math.cos(Math.PI / 6), 0.5, Math.SQRT1_2 * Math.cos(Math.PI / 6)],
 };
 
 const { values, positionals } = parseArgs({

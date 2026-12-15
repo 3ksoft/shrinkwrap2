@@ -11,15 +11,17 @@
   var changes = 0u;
   var carry = false;
   for (var k = 0u; k < params.res; k++) {
-    let i = cellIndex(base + step * k);
-    if (bitcast<f32>(atomicLoad(&dist[i])) <= skin[i]) { carry = false; continue; }
+    let c = base + step * k;
+    let i = cellIndex(c);
+    if (lidCell(c) || bitcast<f32>(atomicLoad(&dist[i])) <= skin[i]) { carry = false; continue; }
     if (air[i] != 0u) { carry = true; continue; }
     if (carry) { air[i] = 1u; changes++; }
   }
   carry = false;
   for (var k = params.res; k > 0u; k--) {
-    let i = cellIndex(base + step * (k - 1u));
-    if (bitcast<f32>(atomicLoad(&dist[i])) <= skin[i]) { carry = false; continue; }
+    let c = base + step * (k - 1u);
+    let i = cellIndex(c);
+    if (lidCell(c) || bitcast<f32>(atomicLoad(&dist[i])) <= skin[i]) { carry = false; continue; }
     if (air[i] != 0u) { carry = true; continue; }
     if (carry) { air[i] = 1u; changes++; }
   }

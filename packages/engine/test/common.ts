@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SCALE_ROUNDS, MAP_ROUNDS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CREASE_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SCALE_ROUNDS, MAP_ROUNDS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CREASE_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, TUNNEL_ROUNDS, COMPONENT_ROUNDS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -74,7 +74,7 @@ export async function buildMud(
   mesh: Mesh,
   res: number,
   skin: number,
-  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut, pullOffset = PULL_OFFSET, pullEdge = 0 }: { pullOffset?: number; pullEdge?: number; repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number } } = {},
+  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut, pullOffset = PULL_OFFSET, pullEdge = 0, tunnel = 0 }: { pullOffset?: number; pullEdge?: number; repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number; lid?: boolean }; tunnel?: number } = {},
 ): Promise<{ rounds: number; passes: number; repairs: number; h: number; origin: number }> {
   device.queue.writeBuffer(r.targetVerts.gpu, 0, new Float32Array(mesh.verts.flat()));
   device.queue.writeBuffer(r.targetTris.gpu, 0, new Uint32Array(mesh.tris.flat()));
@@ -105,6 +105,8 @@ export async function buildMud(
     carveDepth,
     cutNormal: cut?.normal ?? [0, 0, 0],
     cutOffset: cut?.offset ?? 0,
+    cutLid: cut?.lid ? 1 : 0,
+    tunnelRadius: tunnel,
   });
 
   const cells = Math.ceil(res / CELL_GROUP);
@@ -200,6 +202,7 @@ export async function buildMud(
       if (changed === 0) break;
     }
     if (mud === "flood") await run(timing, [cutAir]);
+    if (tunnel > 0) rounds += await closeTunnels(timing, res, tunnel);
     if (!repair) break;
     await run(timing, [["repairMud", (pass) => pass.run(p.repairMud, { workgroups: [cells, cells, cells] })]]);
     const s = (await r.mudStats.readback({ dropIfBusy: false })) as { repairs: number };
@@ -208,6 +211,68 @@ export async function buildMud(
     if (changed === 0) break;
   }
   return { rounds, passes, repairs, h, origin };
+}
+
+/**
+ * Zamykanie tuneli po zbudowaniu powietrza (K = `radius` komórek): głębokość powietrza, flood rdzenia do zbieżności, zasięg odrostu
+ * i odrost warstwami po ośmiu podkratkach. Zwraca liczbę rund floodu rdzenia.
+ */
+async function closeTunnels(timing: Timing, res: number, radius: number) {
+  const cells = Math.ceil(res / CELL_GROUP);
+  const half = Math.ceil(Math.ceil(res / 2) / CELL_GROUP);
+  const lines = Math.ceil(res / LINE_GROUP);
+  const grid = { workgroups: [cells, cells, cells] as [number, number, number] };
+  await run(timing, [
+    ["depthAir", (pass) => pass.run(p.depthAir, grid)],
+    ...Array.from({ length: radius }, (): [string, PassBody] => ["erodeAir", (pass) => pass.run(p.erodeAir, grid)]),
+    ["seedCore", (pass) => pass.run(p.seedCore, grid)],
+  ]);
+  let rounds = 0;
+  let flooded = ((await r.mudStats.readback({ dropIfBusy: false })) as { floodChanges: number }).floodChanges;
+  for (; rounds < 64; ) {
+    rounds++;
+    await run(
+      timing,
+      [0, 1, 2].map((axis): [string, PassBody] => [
+        "floodCore",
+        (pass) => pass.run(p.floodCore, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } }),
+      ]),
+    );
+    const s = (await r.mudStats.readback({ dropIfBusy: false })) as { floodChanges: number };
+    const changed = s.floodChanges - flooded;
+    flooded = s.floodChanges;
+    if (changed === 0) break;
+  }
+  const grow: [string, PassBody][] = [];
+  for (let layer = 1; layer <= radius; layer++) {
+    for (let round = 0; round < TUNNEL_ROUNDS; round++) {
+      for (let sub = 0; sub < 8; sub++) {
+        grow.push(["growAir", (pass) => pass.run(p.growAir, { workgroups: [half, half, half] }, { dynamicOffsets: { carvePass: (8 * layer + sub) * UNIFORM_STRIDE } })]);
+      }
+    }
+  }
+  await run(timing, [
+    ["reachAir", (pass) => pass.run(p.reachAir, grid)],
+    ...Array.from({ length: radius }, (): [string, PassBody] => ["spreadReach", (pass) => pass.run(p.spreadReach, grid)]),
+    ...grow,
+  ]);
+  return rounds;
+}
+
+/** Kawałki folii: etykietowanie wierzchołków po krawędziach (`COMPONENT_ROUNDS` rund). */
+export async function countComponents(timing: Timing) {
+  const verts = { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) };
+  const edges = { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) };
+  await run(timing, [
+    ["seedLabels", (pass) => pass.run(p.seedLabels, verts)],
+    ...Array.from({ length: COMPONENT_ROUNDS }).flatMap((): [string, PassBody][] => [
+      ["linkLabels", (pass) => pass.run(p.linkLabels, edges)],
+      ["jumpLabels", (pass) => pass.run(p.jumpLabels, verts)],
+      ["jumpLabels", (pass) => pass.run(p.jumpLabels, verts)],
+    ]),
+    ["countComponents", (pass) => pass.run(p.countComponents, verts)],
+  ]);
+  return ((await r.meshStats.readback({ dropIfBusy: false })) as { components: number }).components;
 }
 
 /**

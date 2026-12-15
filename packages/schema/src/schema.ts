@@ -57,6 +57,8 @@ export const $ = scope({
     carveDepth: "f32",
     cutNormal: "vec3f",
     cutOffset: "f32",
+    cutLid: "u32",
+    tunnelRadius: "u32",
   },
 
   Counts: {
@@ -100,6 +102,7 @@ export const $ = scope({
     simplified: "au32",
     repaired: "au32",
     repairRounds: "au32",
+    components: "au32",
   },
 
   Quadric: {

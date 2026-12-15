@@ -18,12 +18,20 @@ import { createActions, createUi, DISPLAYS, OBJECTS, POINTER_HINTS, SELECT_MODES
 
 type ModelEntry = { set: string; name: string; format: string; url: string; sizeMb: number };
 
+/** `?dev` w adresie: katalog modeli, ustawienia warsztatu, statystyki i tryby diagnostyczne. */
+const dev = new URLSearchParams(location.search).has("dev");
+/** Tryby wyświetlania bez `?dev`. */
+const PLAIN_DISPLAYS: readonly string[] = ["appearance", "gray", "hidden", "solid", "glass", "sheet", "model"];
 const canvas = ref<HTMLCanvasElement>();
 const models = ref<ModelEntry[]>([]);
 const modelUrl = ref("");
 /** Nazwa wczytanego modelu (bez rozszerzenia) do nazwy pliku eksportu. */
 const modelName = ref("");
 const status = ref("starting…");
+/** Wczytany cel do panelu informacji. */
+const target = ref<{ name: string; vertices: number; triangles: number } | null>(null);
+/** Liczby w panelu informacji z separatorem tysięcy. */
+const count = (n: number) => n.toLocaleString("en-US");
 const error = ref("");
 const sets = computed(() => [...new Set(models.value.map((m) => m.set))]);
 /** Te same kolory co w mapach `check` i `gap`. */
@@ -96,8 +104,12 @@ const mudKind = ref<"flood" | "views">("views");
 watch(mudKind, (kind) => {
   sw?.setMud(kind);
 });
+/** Zamykanie tuneli: przeloty powietrza węższe niż tyle h zatyka błotko (promień K = połowa). */
+const TUNNELS = [0, 4, 6, 8, 12, 16];
+const tunnelWidth = ref(0);
+watch(tunnelWidth, (value) => sw?.setTunnel(value / 2));
 /** Płytkie kopanie przy rzeźbieniu liniami: tyle h błotka linia trafiająca w model wycina od powietrza na wylot. */
-const DIGS = [0, 1, 2, 4, 8, 16];
+const DIGS = [0, 1, 2, 4, 8, 16, 32, 64];
 const carveDepth = ref(CARVE_DEPTH);
 watch(carveDepth, (value) => {
   sw?.setCarveDepth(value);
@@ -162,7 +174,9 @@ async function applyPose() {
 }
 watch(fitPose, () => void applyPose());
 /** Tryby wyświetlania aktywnego obiektu; sheet i depth tylko z wgranym arkuszem. */
-const displays = computed(() => DISPLAYS[ui.view.active].filter((d) => (d !== "sheet" && d !== "depth") || sheetAvailable.value));
+const displays = computed(() =>
+  DISPLAYS[ui.view.active].filter((d) => ((d !== "sheet" && d !== "depth") || sheetAvailable.value) && (dev || PLAIN_DISPLAYS.includes(d))),
+);
 const foil = ref<FoilStats | null>(null);
 const analysis = ref<TargetAnalysis | null>(null);
 /** Próg widoczności: zakryte poniżej niego wypełnia błotko; 0 wyłącza wypełnianie (folia jak najbliżej celu). */
@@ -177,14 +191,27 @@ const cutAt = ref(0);
 /** Lustro folii względem płaszczyzny odcięcia: druga połowa odbita z dociągniętej, rzut arkusza na całości. */
 const mirrorOn = ref(false);
 watch(mirrorOn, (value) => sw?.setMirror(value));
+/** Pokrywka na płaszczyźnie odcięcia: flood nie wchodzi od strony odciętej, wnęki otwarte tylko tam zostają błotkiem. */
+const lidOn = ref(false);
+watch(lidOn, (value) => sw?.setLid(value));
 /** Ustawienia budowy: folia jest nieaktualna, gdy różnią się od tych, z którymi ją zbudowano. */
 const settingsKey = computed(() =>
-  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, mapOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value]),
+  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, mapOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value]),
 );
 const cutKey = computed(() => JSON.stringify([res.value, cutSide.value, cutAt.value]));
 const builtKey = ref("");
 const builtCutKey = ref("");
 const building = ref(false);
+/** Cel wczytany: etap budowy folii dostępny. */
+const loaded = ref(false);
+/** Czas budowy: bieżącej (odświeżany co 100 ms) albo ostatniej. */
+const buildInfo = ref("");
+const exporting = ref(false);
+const exportInfo = ref("");
+/** Ostatnia budowa folii; wczytanie modelu czeka na nią, zanim podmieni cel. */
+let currentBuild: Promise<void> = Promise.resolve();
+/** Urządzenie stracone: błędy odczytu po nim to skutek, komunikat zostaje ten o utracie GPU. */
+let gpuLost = false;
 const stale = computed(() => settingsKey.value !== builtKey.value);
 // Płaszczyzna idzie do silnika od razu, a do renderera jako podgląd, dopóki nie jest zbudowana (zbudowaną widać po ukrytej zaślepce).
 watch([cutSide, cutAt, res, builtCutKey], () => {
@@ -265,6 +292,16 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
   modelName.value = name.replace(/\.[^.]+$/, "");
   try {
     const mesh = await load();
+    // Budowa w toku pisze do buforów folii ze starym celem: nowy cel wchodzi dopiero po niej.
+    await currentBuild;
+    // Do zbudowania nowej folii widać sam nowy cel: bufory folii trzymają jeszcze starą.
+    foil.value = null;
+    builtKey.value = "";
+    loaded.value = false;
+    target.value = null;
+    triCount = 0;
+    ui.view.active = "target";
+    ui.view.target = "appearance";
     sw.loadTarget(mesh);
     // Obraz dekoduje przeglądarka; zepsuta tekstura nie blokuje modelu, tylko daje szarość.
     const image = mesh.texture
@@ -276,17 +313,22 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
       ...(image ? { image } : {}),
     });
     triCount = mesh.indices.length / 3;
+    loaded.value = true;
     ui.selection = [0, 0, 0];
     sw.select(ui.selection);
     camera.reset();
-    status.value = `${name} · ${mesh.positions.length / 3} vertices · ${triCount} triangles`;
+    status.value = name;
+    target.value = { name, vertices: mesh.positions.length / 3, triangles: triCount };
     await loadSheet(url, mesh);
-    // Widok po wczytaniu: aktywna folia, cel ukryty, folia w barwach arkusza, bez arkusza w teksturze celu, bez niej kryjąca.
-    ui.view.active = "foil";
-    ui.view.target = "hidden";
-    ui.view.foil = sheetAvailable.value ? "sheet" : image && mesh.uvs ? "model" : "solid";
+    buildInfo.value = "analyzing the model…";
     analysis.value = await sw.analyzeTarget();
     await rebuildFoil();
+    // Widok po zbudowaniu: aktywna folia, cel ukryty, folia w barwach arkusza, bez arkusza w teksturze celu, bez niej kryjąca.
+    if (foil.value) {
+      ui.view.active = "foil";
+      ui.view.target = "hidden";
+      ui.view.foil = sheetAvailable.value ? "sheet" : image && mesh.uvs ? "model" : "solid";
+    }
   } catch (e) {
     error.value = e instanceof Error ? e.message : String(e);
   }
@@ -294,13 +336,29 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
 
 // Budowa trwa sekundy i zajmuje GPU, więc idzie tylko po wczytaniu modelu i na żądanie (przycisk build, klawisz b), z
 // ustawieniami z chwili kliknięcia.
-async function rebuildFoil() {
-  if (!sw || triCount === 0 || building.value) return;
+function rebuildFoil() {
+  if (!sw || triCount === 0 || building.value) return currentBuild;
+  return (currentBuild = buildNow(sw));
+}
+
+async function buildNow(sw: ShrinkwrapEngine) {
   building.value = true;
   const key = settingsKey.value;
   const cut = cutKey.value;
+  const start = performance.now();
+  const seconds = () => ((performance.now() - start) / 1000).toFixed(1);
+  const at = res.value;
+  // Etap z silnika (submit po submicie), czas z zegara: oba odświeża ten sam napis.
+  let stage = "starting";
+  const show = () => (buildInfo.value = `${at}: ${stage}… ${seconds()} s`);
+  const tick = setInterval(show, 100);
+  show();
   try {
-    foil.value = await sw.buildFoil(res.value);
+    foil.value = await sw.buildFoil(at, (label) => {
+      stage = label;
+      show();
+    });
+    buildInfo.value = `built in ${seconds()} s`;
     builtKey.value = key;
     builtCutKey.value = cut;
     renderer?.foilChanged();
@@ -310,8 +368,10 @@ async function rebuildFoil() {
       sw.select(ui.selection);
     }
   } catch (e) {
-    error.value = e instanceof Error ? e.message : String(e);
+    buildInfo.value = "";
+    if (!gpuLost) error.value = e instanceof Error ? e.message : String(e);
   } finally {
+    clearInterval(tick);
     building.value = false;
   }
 }
@@ -326,6 +386,7 @@ async function exportObj() {
   link.download = `${name}.obj`;
   link.click();
   URL.revokeObjectURL(link.href);
+  exportInfo.value = `saved ${name}.obj`;
 }
 
 /** Bok atlasu tekstury eksportu GLB w tekselach. */
@@ -338,11 +399,12 @@ const BAKE_RESOLUTION = 2048;
 async function exportGlb() {
   if (!sw || !renderer || !foil.value) return;
   const name = `${modelName.value || "foil"}-foil`;
-  const previous = status.value;
+  exporting.value = true;
+  const start = performance.now();
   try {
-    status.value = "export: atlas…";
+    exportInfo.value = "unwrapping UVs…";
     const atlas = await unwrapFoil(await sw.readFoil(), BAKE_RESOLUTION);
-    status.value = `export: texture ${atlas.width}×${atlas.height}…`;
+    exportInfo.value = `baking texture ${atlas.width}×${atlas.height}…`;
     const rgba = padAtlas(await renderer.bake(atlas), atlas.width, atlas.height);
     const canvas = new OffscreenCanvas(atlas.width, atlas.height);
     canvas.getContext("2d")!.putImageData(new ImageData(new Uint8ClampedArray(rgba.buffer as ArrayBuffer), atlas.width, atlas.height), 0, 0);
@@ -352,10 +414,12 @@ async function exportGlb() {
     link.download = `${name}.glb`;
     link.click();
     URL.revokeObjectURL(link.href);
-    status.value = previous;
+    exportInfo.value = `saved ${name}.glb in ${((performance.now() - start) / 1000).toFixed(1)} s`;
   } catch (e) {
+    exportInfo.value = "";
     error.value = e instanceof Error ? e.message : String(e);
-    status.value = previous;
+  } finally {
+    exporting.value = false;
   }
 }
 
@@ -365,11 +429,49 @@ function pickModel() {
 }
 
 async function openFile(event: Event) {
-  const file = (event.target as HTMLInputElement).files?.[0];
-  if (!file) return;
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  // Ten sam plik wybrany drugi raz też ma wczytać model.
+  input.value = "";
+  if (file) await loadFile(file);
+}
+
+async function loadFile(file: File) {
   modelUrl.value = "";
   await show(file.name, async () => parseModel(file.name, await file.arrayBuffer()));
 }
+
+/**
+ * Upuszczenie pliku gdziekolwiek na stronę. Na `window`, nie na canvasie: panele zajmują część ekranu, a upuszczenie
+ * obok celu nie powinno otwierać pliku w nowej karcie, co przeglądarka robi domyślnie.
+ */
+const dragging = ref(false);
+let dragDepth = 0;
+const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes("Files") ?? false;
+function onDragEnter(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  dragDepth++;
+  dragging.value = true;
+}
+function onDragLeave(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragging.value = false;
+}
+function onDragOver(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+}
+function onDrop(event: DragEvent) {
+  if (!hasFiles(event)) return;
+  event.preventDefault();
+  dragDepth = 0;
+  dragging.value = false;
+  const file = event.dataTransfer?.files[0];
+  if (file) void loadFile(file);
+}
+const DRAG_EVENTS = { dragenter: onDragEnter, dragleave: onDragLeave, dragover: onDragOver, drop: onDrop } as const;
 
 function onKey(event: KeyboardEvent) {
   // Tab przełącza obiekt także z fokusem na liście, a nie przenosi fokusu.
@@ -437,7 +539,7 @@ function loop() {
       el.width = width;
       el.height = height;
     }
-    Object.assign(renderer.view, ui.view);
+    Object.assign(renderer.view, ui.view, foil.value ? {} : { foil: "hidden" });
     renderer.draw(camera, triCount);
   }
   frame = requestAnimationFrame(loop);
@@ -445,11 +547,23 @@ function loop() {
 
 onMounted(async () => {
   window.addEventListener("keydown", onKey);
+  for (const [name, handler] of Object.entries(DRAG_EVENTS)) window.addEventListener(name, handler as EventListener);
   try {
     sw = await createEngine();
+    // Utrata urządzenia (przeglądarka zabiła GPU po zbyt długiej pracy albo braku pamięci): bufory przepadły, dalsze
+    // budowy nie mają sensu do przeładowania strony.
+    void sw.device.lost.then((info) => {
+      if (info.reason === "destroyed") return;
+      gpuLost = true;
+      loaded.value = false;
+      building.value = false;
+      buildInfo.value = "";
+      error.value = `The GPU was reset by the browser (${info.message || "device lost"}). Reload the page to continue.`;
+    });
     // Ustawienia budowy z panelu: watch działa dopiero na zmianę, więc stan początkowy idzie do silnika tu.
     sw.setMud(mudKind.value);
     sw.setCarveDepth(carveDepth.value);
+    sw.setTunnel(tunnelWidth.value / 2);
     sw.setSmooth(smoothRounds.value);
     sw.setNarrow(narrowOn.value);
     sw.setAdaptive(meshKind.value === "adaptive");
@@ -468,9 +582,14 @@ onMounted(async () => {
     const side = CUTS[cutSide.value];
     sw.setCut(side ? { axis: side[0], sign: side[1], at: cutAt.value } : null);
     sw.setMirror(mirrorOn.value);
+    sw.setLid(lidOn.value);
     renderer = await Renderer.create(sw, canvas.value!);
     attachPointer(canvas.value!);
     frame = requestAnimationFrame(loop);
+    if (!dev) {
+      status.value = "open a model to wrap";
+      return;
+    }
     // PLY z Trellisa to ta sama siatka co GLB sprzed decymacji, bez tekstury: w menu tylko GLB.
     models.value = await fetch("/models.json")
       .then((r) => (r.ok ? r.json() : []))
@@ -490,6 +609,7 @@ onMounted(async () => {
 onUnmounted(() => {
   cancelAnimationFrame(frame);
   window.removeEventListener("keydown", onKey);
+  for (const [name, handler] of Object.entries(DRAG_EVENTS)) window.removeEventListener(name, handler as EventListener);
 });
 </script>
 
@@ -502,7 +622,7 @@ onUnmounted(() => {
         {{ o }}
       </button>
     </div>
-    <div class="group">
+    <div v-if="dev" class="group">
       <button
         v-for="m in SELECT_MODES"
         :key="m.mode"
@@ -524,128 +644,165 @@ onUnmounted(() => {
       </select>
     </label>
   </div>
-  <div class="panel file">
-    <select v-model="modelUrl" @change="pickModel">
-      <option value="" disabled>model…</option>
-      <optgroup v-for="set in sets" :key="set" :label="set">
-        <option v-for="m in models.filter((x) => x.set === set)" :key="m.url" :value="m.url">
-          {{ m.name }}.{{ m.format }} ({{ m.sizeMb }} MB)
-        </option>
-      </optgroup>
-    </select>
+  <!-- Pusta scena: bez modelu pierwszy ekran mówi, co zrobić. -->
+  <div v-if="!modelName" class="empty-scene">
+    <div class="empty-text">drop a .glb or .ply here</div>
     <label class="button">
-      import
+      open a model
       <input type="file" accept=".glb,.ply" hidden @change="openFile" />
     </label>
-    <button :disabled="!foil" title="download the foil as Wavefront OBJ" @click="exportObj">obj</button>
-    <button :disabled="!foil" title="download the foil as GLB with its colors baked into a texture (sheet colors when a sheet is loaded)" @click="exportGlb">glb</button>
   </div>
-  <div class="panel settings">
-    <div class="title">foil build</div>
-    <button class="build" :class="{ active: stale }" :disabled="building || !stale" title="build the foil with these settings (b)" @click="rebuildFoil">
-      {{ building ? "building…" : stale ? "build" : "built" }}
-    </button>
-    <label>
-      res
-      <select v-model.number="res">
-        <option v-for="r in RESOLUTIONS" :key="r" :value="r">{{ r }}</option>
-      </select>
-    </label>
-    <label>
-      mud
-      <select v-model="mudKind">
-        <option value="flood">flood</option>
-        <option value="views">views</option>
-      </select>
-    </label>
-    <label v-if="mudKind === 'views'" title="shallow digging: a line that hits the target may cut this much mud below the air carved by lines that pass through">
-      dig
-      <select v-model.number="carveDepth">
-        <option v-for="d in DIGS" :key="d" :value="d">{{ d === 0 ? "off" : d + " h" }}</option>
-      </select>
-    </label>
-    <label v-if="mudKind === 'views'" title="lines that pass through also through gaps narrower than the carving corridor (between fingers); blind ones stay closed">
-      narrow
-      <input v-model="narrowOn" type="checkbox" />
-    </label>
-    <label v-if="mudKind === 'views'" title="smoothing rounds after carving: lone mud cells sticking into the air and blind one-cell pits are removed">
-      smooth
-      <select v-model.number="smoothRounds">
-        <option v-for="n in SMOOTHS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
-      </select>
-    </label>
-    <label>
-      mesh
-      <select v-model="meshKind">
-        <option value="uniform">uniform</option>
-        <option value="adaptive">adaptive</option>
-      </select>
-    </label>
-    <label title="collapse edges shorter than 0.1 h right after Surface Nets (nearly coincident vertex pairs)">
-      collapse
-      <input v-model="collapseOn" type="checkbox" />
-    </label>
-    <label title="pull foil vertices to this distance from the target">
-      pull
-      <select v-model="pullOffset">
-        <option :value="null">off</option>
-        <option v-for="o in PULLS" :key="o" :value="o">{{ o }} h</option>
-      </select>
-    </label>
-    <label v-if="pullOffset !== null" title="wrap: suction toward the target, shrinking tension and exact contact at the offset (instead of a step to the nearest point)">
-      wrap
-      <input v-model="wrapOn" type="checkbox" />
-    </label>
-    <label v-if="pullOffset !== null && wrapOn" title="map each vertex onto its offset from the exact nearest target point (fan-checked steps and chord contact) instead of suction and shrinking tension: no tangential sliding">
-      map
-      <input v-model="mapOn" type="checkbox" />
-    </label>
-    <label v-if="pullOffset !== null && wrapOn" title="wrap offset at least a fraction of the vertex mean edge length: with edges much longer than the offset the crease slides into a chamfer">
-      edge
-      <input v-model="edgeOn" type="checkbox" />
-    </label>
-    <label v-if="pullOffset !== null && wrapOn" title="after wrapping, flip edges that cross a crease diagonally so the crease runs along mesh edges">
-      crease
-      <input v-model="creaseOn" type="checkbox" />
-    </label>
-    <label v-if="pullOffset !== null && !wrapOn" title="tangential relaxation after pulling: evens out triangles on the offset surface">
-      relax
-      <input v-model="relaxOn" type="checkbox" />
-    </label>
-    <label v-if="pullOffset !== null && !wrapOn && relaxOn" title="flip edges of flat, badly shaped triangle pairs, then relax again">
-      flip
-      <input v-model="flipOn" type="checkbox" />
-    </label>
-    <label title="simplify the laid foil (QEM edge collapses) while it stays within tol of its original surface">
-      simplify
-      <input v-model="simplifyOn" type="checkbox" />
-    </label>
-    <label title="at most this many rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build; once a round collapses nothing, the rest change nothing">
-      repair
-      <select v-model.number="repairRounds">
-        <option v-for="n in REPAIRS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
-      </select>
-    </label>
-    <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification where the target is hidden; visible parts keep at most 0.5 h">
-      tol
-      <select v-model.number="tolerance">
-        <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
-      </select>
-    </label>
-    <label title="cut plane: everything on this side of it is removed after the mud is built, so the foil closes with a cap there; snapped to a voxel wall">
-      cut
-      <select v-model="cutSide">
-        <option v-for="(_, side) in CUTS" :key="side" :value="side">{{ side }}</option>
-      </select>
-    </label>
-    <label v-if="cutSide !== 'off'" title="position of the cut plane along its axis, model space [-1, 1]">
-      <input v-model.number="cutAt" class="cut-at" type="range" min="-1" max="1" step="0.005" />
-      {{ cutAt.toFixed(3) }}
-    </label>
-    <label v-if="cutSide !== 'off'" title="mirror the kept half across the cut plane right after pulling it onto the plane; repair, measurements and the sheet run on the whole foil">
-      mirror
-      <input v-model="mirrorOn" type="checkbox" />
-    </label>
+  <div v-if="dragging" class="dropping">drop to load</div>
+  <div class="panel stages">
+    <section>
+      <div class="title">1 · model</div>
+      <div class="row">
+        <select v-if="dev" v-model="modelUrl" @change="pickModel">
+          <option value="" disabled>model…</option>
+          <optgroup v-for="set in sets" :key="set" :label="set">
+            <option v-for="m in models.filter((x) => x.set === set)" :key="m.url" :value="m.url">
+              {{ m.name }}.{{ m.format }} ({{ m.sizeMb }} MB)
+            </option>
+          </optgroup>
+        </select>
+        <label class="button" title="open a .glb or .ply model">
+          {{ dev ? "import" : "open .glb / .ply" }}
+          <input type="file" accept=".glb,.ply" hidden @change="openFile" />
+        </label>
+      </div>
+      <div class="muted">{{ status }}</div>
+    </section>
+    <section :class="{ off: !loaded }">
+      <div class="title">2 · foil</div>
+      <label title="finest voxel grid of the foil: higher follows more detail and takes longer">
+        resolution
+        <select v-model.number="res">
+          <option v-for="r in RESOLUTIONS" :key="r" :value="r">{{ r }}</option>
+        </select>
+      </label>
+      <label title="pull foil vertices to this distance from the target">
+        {{ dev ? "pull" : "offset" }}
+        <select v-model="pullOffset">
+          <option :value="null">off</option>
+          <option v-for="o in PULLS" :key="o" :value="o">{{ o }} h</option>
+        </select>
+      </label>
+      <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification where the target is hidden; visible parts keep at most 0.5 h">
+        {{ dev ? "tol" : "simplify hidden" }}
+        <select v-model.number="tolerance">
+          <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
+        </select>
+      </label>
+      <label title="cut plane: everything on this side of it is removed after the mud is built, so the foil closes with a cap there; snapped to a voxel wall">
+        cut
+        <select v-model="cutSide">
+          <option v-for="(_, side) in CUTS" :key="side" :value="side">{{ side }}</option>
+        </select>
+      </label>
+      <label v-if="cutSide !== 'off'" title="position of the cut plane along its axis, model space [-1, 1]">
+        <input v-model.number="cutAt" class="cut-at" type="range" min="-1" max="1" step="0.005" />
+        {{ cutAt.toFixed(3) }}
+      </label>
+      <label v-if="cutSide !== 'off'" title="mirror the kept half across the cut plane right after pulling it onto the plane; repair, measurements and the sheet run on the whole foil">
+        mirror
+        <input v-model="mirrorOn" type="checkbox" />
+      </label>
+      <label v-if="cutSide !== 'off' && mudKind === 'flood'" title="lid on the cut plane: the flood does not enter from the cut side, so hollows open only towards the cut (an open base, a bowl cut across) are filled with mud">
+        lid
+        <input v-model="lidOn" type="checkbox" />
+      </label>
+      <template v-if="dev">
+        <div class="title">advanced</div>
+        <label>
+          mud
+          <select v-model="mudKind">
+            <option value="flood">flood</option>
+            <option value="views">views</option>
+          </select>
+        </label>
+        <label title="close tunnels: air passages narrower than this are plugged with mud and gaps that narrow are filled away from wide air; the air grows back without closing a loop, so the foil gains no handles">
+          tunnels
+          <select v-model.number="tunnelWidth">
+            <option v-for="w in TUNNELS" :key="w" :value="w">{{ w === 0 ? "off" : w + " h" }}</option>
+          </select>
+        </label>
+        <label v-if="mudKind === 'views'" title="shallow digging: a line that hits the target may cut this much mud below the air carved by lines that pass through">
+          dig
+          <select v-model.number="carveDepth">
+            <option v-for="d in DIGS" :key="d" :value="d">{{ d === 0 ? "off" : d + " h" }}</option>
+          </select>
+        </label>
+        <label v-if="mudKind === 'views'" title="lines that pass through also through gaps narrower than the carving corridor (between fingers); blind ones stay closed">
+          narrow
+          <input v-model="narrowOn" type="checkbox" />
+        </label>
+        <label v-if="mudKind === 'views'" title="smoothing rounds after carving: lone mud cells sticking into the air and blind one-cell pits are removed">
+          smooth
+          <select v-model.number="smoothRounds">
+            <option v-for="n in SMOOTHS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
+          </select>
+        </label>
+        <label>
+          mesh
+          <select v-model="meshKind">
+            <option value="uniform">uniform</option>
+            <option value="adaptive">adaptive</option>
+          </select>
+        </label>
+        <label title="collapse edges shorter than 0.1 h right after Surface Nets (nearly coincident vertex pairs)">
+          collapse
+          <input v-model="collapseOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null" title="wrap: suction toward the target, shrinking tension and exact contact at the offset (instead of a step to the nearest point)">
+          wrap
+          <input v-model="wrapOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null && wrapOn" title="map each vertex onto its offset from the exact nearest target point (fan-checked steps and chord contact) instead of suction and shrinking tension: no tangential sliding">
+          map
+          <input v-model="mapOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null && wrapOn" title="wrap offset at least a fraction of the vertex mean edge length: with edges much longer than the offset the crease slides into a chamfer">
+          edge
+          <input v-model="edgeOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null && wrapOn" title="after wrapping, flip edges that cross a crease diagonally so the crease runs along mesh edges">
+          crease
+          <input v-model="creaseOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null && !wrapOn" title="tangential relaxation after pulling: evens out triangles on the offset surface">
+          relax
+          <input v-model="relaxOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null && !wrapOn && relaxOn" title="flip edges of flat, badly shaped triangle pairs, then relax again">
+          flip
+          <input v-model="flipOn" type="checkbox" />
+        </label>
+        <label title="simplify the laid foil (QEM edge collapses) while it stays within tol of its original surface">
+          simplify
+          <input v-model="simplifyOn" type="checkbox" />
+        </label>
+        <label title="at most this many rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build; once a round collapses nothing, the rest change nothing">
+          repair
+          <select v-model.number="repairRounds">
+            <option v-for="n in REPAIRS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
+          </select>
+        </label>
+      </template>
+      <button class="build" :class="{ active: stale && !building }" :disabled="building || !stale || !loaded" title="build the foil with these settings (b)" @click="rebuildFoil">
+        {{ building ? "building…" : stale ? "build" : "built" }}
+      </button>
+      <div v-if="building" class="progress" />
+      <div class="muted">{{ buildInfo }}</div>
+    </section>
+    <section :class="{ off: !foil || stale || building }">
+      <div class="title">3 · export</div>
+      <div class="row">
+        <button :disabled="!foil || building || exporting" title="download the foil as Wavefront OBJ" @click="exportObj">obj</button>
+        <button :disabled="!foil || building || exporting" title="download the foil as GLB with its colors baked into a texture (sheet colors when a sheet is loaded)" @click="exportGlb">glb + texture</button>
+      </div>
+      <div v-if="exporting" class="progress" />
+      <div v-if="exportInfo" class="muted">{{ exportInfo }}</div>
+    </section>
     <template v-if="sheetPreview">
       <div class="title" title="image projected onto the foil in the sheet display; click to enlarge">sheet</div>
       <img
@@ -674,10 +831,22 @@ onUnmounted(() => {
       </label>
     </template>
   </div>
+  <!-- Po prawej: informacje (cel, folia), pod nimi skróty po kliknięciu `?`. -->
+  <div class="side">
   <div class="panel info">
-    <div class="muted">{{ status }}</div>
-    <template v-if="analysis">
-      <div class="title">target</div>
+    <div class="heading">
+      <div class="title">{{ target ? "target" : "" }}</div>
+      <button :class="{ active: ui.help }" title="keyboard and mouse (?)" @click="ui.help = !ui.help">?</button>
+    </div>
+    <dl v-if="target" class="facts">
+      <dt>file</dt>
+      <dd :title="target.name">{{ target.name }}</dd>
+      <dt>vertices</dt>
+      <dd>{{ count(target.vertices) }}</dd>
+      <dt>triangles</dt>
+      <dd>{{ count(target.triangles) }}</dd>
+    </dl>
+    <template v-if="dev && analysis">
       <div class="muted">
         symmetry θ {{ ((analysis.symmetry.theta * 180) / Math.PI).toFixed(1) }}° · offset {{ analysis.symmetry.offset.toFixed(3) }} · misfit
         {{ (analysis.symmetry.misfit / analysis.h).toFixed(2) }} h
@@ -686,7 +855,25 @@ onUnmounted(() => {
     </template>
     <template v-if="foil">
       <div class="title">foil</div>
-      <div class="muted">{{ foil.vertCount }} vertices · {{ foil.triCount }} triangles · χ {{ foil.vertCount - foil.edgeCount + foil.triCount }}</div>
+      <dl class="facts">
+        <dt>vertices</dt>
+        <dd>{{ count(foil.vertCount) }}</dd>
+        <dt>triangles</dt>
+        <dd>{{ count(foil.triCount) }}</dd>
+        <template v-if="target">
+          <dt>reduction</dt>
+          <dd>{{ (target.triangles / Math.max(1, foil.triCount)).toFixed(1) }}×</dd>
+        </template>
+        <template v-if="dev">
+          <dt>χ</dt>
+          <dd>{{ foil.vertCount - foil.edgeCount + foil.triCount }}</dd>
+          <dt title="connected pieces of the foil">pieces</dt>
+          <dd>{{ foil.components }}</dd>
+          <dt title="handles summed over the pieces: pieces − χ/2">genus</dt>
+          <dd>{{ foil.components - (foil.vertCount - foil.edgeCount + foil.triCount) / 2 }}</dd>
+        </template>
+      </dl>
+      <template v-if="dev">
       <div class="muted">area {{ foil.area.toFixed(4) }} · volume {{ foil.volume.toFixed(4) }}</div>
       <div class="muted">mud repairs {{ foil.repairs }} · collapses {{ foil.collapses }} · flips {{ foil.flips }} · simplified {{ foil.simplified }} · repaired {{ foil.repaired }} in {{ foil.repairRounds }} rounds · h {{ foil.h.toFixed(4) }}</div>
       <div class="muted" title="distance from the target to the foil, measured from the target; s = skin">
@@ -705,19 +892,21 @@ onUnmounted(() => {
         <span title="distance of foil vertices from the target (exact up to 0.75 h), vertices left in place by the wrap">contact {{ foil.contact.min.toFixed(2) }}–{{ foil.contact.max.toFixed(2) }} h · held {{ foil.contact.frozen }}</span>
       </div>
       <CoverHistogram :bins="foil.cover" />
+      </template>
       <div v-if="foilIssues" class="error">{{ foilIssues }}</div>
     </template>
     <template v-if="fitPose && poseInfo">
       <div class="title">sheet pose</div>
       <div class="muted">{{ poseInfo }}</div>
     </template>
-    <template v-if="ui.selection.some((id) => id > 0)">
+    <template v-if="dev && ui.selection.some((id) => id > 0)">
       <div class="title">selection</div>
       <div class="muted">{{ ui.view.active }} · {{ ui.selection.filter((id) => id > 0).join(", ") }}</div>
     </template>
     <div v-if="error" class="error">{{ error }}</div>
   </div>
-  <HelpPanel v-model:open="ui.help" :actions="actions" :hints="POINTER_HINTS" />
+  <HelpPanel v-if="ui.help" :actions="actions" :hints="POINTER_HINTS" />
+  </div>
 </template>
 
 <style scoped>
@@ -777,27 +966,94 @@ svg circle.dot {
   border: 1px solid #2a3038;
   border-radius: 6px;
 }
-.file {
+/* Etapy po lewej, od góry do dołu: model, budowa folii, eksport; etap bez wejścia jest przygaszony. */
+.stages {
   left: 12px;
-  align-items: center;
+  width: 230px;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  flex-direction: column;
+  gap: 10px;
 }
-/* Ustawienia budowy folii pod panelem pliku, w kolumnie: etykieta po lewej, wybór po prawej. */
-.settings {
-  top: 64px;
-  left: 12px;
+.stages section {
+  display: flex;
   flex-direction: column;
   gap: 4px;
 }
-.settings label {
+.stages section + section {
+  padding-top: 8px;
+  border-top: 1px solid #2a3038;
+}
+.stages section.off {
+  opacity: 0.45;
+  pointer-events: none;
+}
+.stages label {
   justify-content: space-between;
   gap: 12px;
 }
-.settings .build {
-  margin-bottom: 4px;
+.stages .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
-.settings .build:disabled {
+.stages .row select {
+  flex: 1;
+  min-width: 0;
+}
+.stages .build {
+  margin-top: 4px;
+}
+.stages button:disabled {
   cursor: default;
   opacity: 0.6;
+}
+.empty-scene {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  pointer-events: none;
+}
+.empty-scene .button {
+  pointer-events: auto;
+}
+.empty-text {
+  padding: 28px 44px;
+  border: 1px dashed rgba(255, 255, 255, 0.25);
+  border-radius: 6px;
+  font-size: 15px;
+}
+.dropping {
+  position: fixed;
+  inset: 12px;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed #ff8c1a;
+  border-radius: 8px;
+  background: rgba(12, 14, 18, 0.6);
+  font-size: 15px;
+  pointer-events: none;
+}
+/* Pasek bez procentów: silnik nie raportuje postępu w trakcie przebiegu, tylko że trwa. */
+.progress {
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent 0%, #ff8c1a 50%, transparent 100%) 0 0 / 50% 100% no-repeat #1b2027;
+  animation: progress 1.2s linear infinite;
+}
+@keyframes progress {
+  from {
+    background-position: -100% 0;
+  }
+  to {
+    background-position: 200% 0;
+  }
 }
 .cut-at {
   width: 110px;
@@ -815,11 +1071,51 @@ svg circle.dot {
   cursor: zoom-out;
 }
 /* Jak N-panel w Blenderze: informacje po prawej, pod nimi nic, gizmo w rogu. */
-.info {
+/* Prawa kolumna: panel informacji, pod nim skróty. */
+.side {
+  position: fixed;
+  top: 12px;
   right: 12px;
-  width: 340px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+.info {
+  position: static;
+  width: auto;
   flex-direction: column;
   gap: 4px;
+}
+.info:has(.facts) {
+  width: 340px;
+}
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.heading button {
+  padding: 1px 8px;
+}
+/* Klucz po lewej, wartość po prawej, liczby w jednej kolumnie. */
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1px 12px;
+  margin: 0 0 4px;
+}
+.facts dt {
+  color: #8a929c;
+}
+.facts dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .title {
   margin-top: 4px;

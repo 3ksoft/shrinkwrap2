@@ -15,7 +15,9 @@
  *    (`front-canvas.ts`, `--canvas model` z teksturą Trellisa albo `depth`) → `front_<canvas>.png`, edit
  *    qwen-image-2.1-turbo z nim jako płótnem i ujęciem 3/4 jako wyglądem (`FRONT_FROM_CANVAS`, bez opisu przedmiotu)
  *    → `front.png`, upscale i BiRefNet → `front_up.png`; ono jest obrazem rzutu w krokach 6–8, a wyrównania (krok 9)
- *    nie ma, bo ujęcie już leży na rzucie modelu.
+ *    nie ma, bo ujęcie już leży na rzucie modelu. `--project 34`: obrazem rzutu jest samo ujęcie 3/4 po wycięciu
+ *    (`34_up.png`, to, co widział Trellis), bez płótna i editu; opis rzutu `<name>_34.sheet.json` obok symlinku
+ *    `<name>_34.glb` (wariant w GUI obok rzutu z przodu), kamerę rzutu znajduje szeroki przegląd pozy w `pose.ts`.
  * 5. tylko `34`: arkusz rzutów (edit, ujęcie 3/4 jako referencja), wycięty → `sheet.png`,
  * 6. obraz rzutów bez światła (`albedo.py`, `--albedo marigold` domyślnie, `hunyuan` albo `none`) → `<obraz>_albedo.png`,
  * 7. opis rzutów dla GUI (`sheet-spec.ts`) na obrazie z kroku 6 → `<name>.sheet.json`: przy `front` jeden rzut z ujęcia
@@ -33,9 +35,10 @@
  *   bun asset.ts --name policewoman --subject out/obraz.subject.json
  *   bun asset.ts --item alarmbell --name alarmbell_34 --view 34 --enhance --model qwen-image-2.1-turbo --size 2048x2048
  *   bun asset.ts --item nixie --name nixie --image ~/Pictures/Generated/obraz.png --mode asset   # 3/4 → model → przód
+ *   bun asset.ts --item chapel --name chapel --image building.png --mode asset --project 34      # 3/4 → model, rzut z 3/4
  *   bun asset.ts --name patrolman2 --id patrolman --image ~/Pictures/Generated/obraz.png   # gotowe ujęcie, bez upscale
  */
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
@@ -81,6 +84,7 @@ const { values } = parseArgs({
     model: { type: "string", default: "qwen-image-2.1" },
     mode: { type: "string", default: "chain" },
     canvas: { type: "string", default: "model" },
+    project: { type: "string", default: "front" },
   },
 });
 const item = values.item;
@@ -96,6 +100,9 @@ const assetMode = values.mode === "asset";
 if (assetMode && !item) throw new Error("--mode asset jest dla przedmiotu (--item)");
 if (values.canvas !== "model" && values.canvas !== "depth") throw new Error("--canvas: model, depth");
 const canvas = values.canvas as Canvas;
+if (values.project !== "front" && values.project !== "34") throw new Error("--project: front, 34");
+const project34 = values.project === "34";
+if (project34 && !assetMode) throw new Error("--project 34 jest dla --mode asset");
 const shot = assetMode ? "34" : values.view!;
 const shotSpec = SHOTS[shot];
 if (!shotSpec) throw new Error(`--view: ${Object.keys(SHOTS).join(", ")}`);
@@ -135,9 +142,10 @@ const view = join(out, `${shot}.png`);
 const raw = join(out, `${shot}_raw.png`);
 await step(view, `ujęcie ${shot}`, async () => {
   if (values.image) {
-    // Gotowe ujęcie z zewnątrz (już w rozdzielczości po upscale): bez generowania, tylko kopia bez alfy.
+    // Gotowe ujęcie z zewnątrz (już w rozdzielczości po upscale): bez generowania, tylko kopia bez alfy. Wycięte
+    // ujęcie ma pod alfą zwykle czarne tło, więc idzie na szare, jak ujęcia z generatora.
     magick(values.image, view);
-    magick(view, "-alpha", "off", raw);
+    magick(view, "-background", "gray50", "-alpha", "remove", "-alpha", "off", raw);
     writeFileSync(join(out, `${shot}.json`), JSON.stringify({ image: values.image }, null, 2));
     return;
   }
@@ -184,8 +192,9 @@ const pixal = values.trellis === "pixal3d";
 const modelName = pixal ? `${id}_pixal3d` : id;
 const model = join(out, `${modelName}.glb`);
 await step(model, pixal ? "Pixal3D" : "Trellis", () => {
-  // Obraz ma już alfę, więc Trellis (--bg-removal auto) ją zostawia i nie uruchamia BiRefNet.
-  const common = ["-m", TRELLIS_MODELS, "--res", values["trellis-res"]!, "-s", values["trellis-seed"]!, "-i", square, "-o", model];
+  // Obraz ma już alfę, więc Trellis (--bg-removal auto) ją zostawia i nie uruchamia BiRefNet. `-v`: czasy etapów
+  // (też remeshu, decymacji i UV) w logu.
+  const common = ["-v", "-m", TRELLIS_MODELS,"--res", values["trellis-res"]!, "-s", values["trellis-seed"]!, "-i", square, "-o", model];
   const argv = pixal ? [TRELLIS, "--model", "pixal3d", "--fov", values.fov!, ...common] : [TRELLIS, ...common];
   const proc = Bun.spawnSync(argv);
   const log = join(out, pixal ? "pixal3d.log" : "trellis.log");
@@ -204,7 +213,7 @@ const FRONT_SIDE = 1024;
 const canvasPng = join(out, `front_${canvas}.png`);
 const front = join(out, "front.png");
 const frontUp = join(out, "front_up.png");
-if (assetMode) {
+if (assetMode && !project34) {
   await step(canvasPng, `płótno z przodu (${canvas})`, () => {
     const rect = frontCanvas(model, canvas, FRONT_SIDE, canvasPng);
     writeFileSync(canvasPng.replace(/\.png$/, ".json"), `${JSON.stringify({ side: FRONT_SIDE, rect }, null, 2)}\n`);
@@ -238,8 +247,8 @@ if (shot === "34" && !assetMode) {
 
 // Obraz rzutów bez światła (albedo.py, domyślnie Marigold): model zdejmuje cieniowanie, do obrazu idzie gładki iloraz
 // jasności, barwa i detal zostają. Opis rzutów, wyrównanie i GUI biorą ten obraz; głębia liczy się z obrazu ze światłem.
-const sheetImage = assetMode ? frontUp : shot === "front" ? up : sheet;
-const singleFront = assetMode || shot === "front";
+const sheetImage = project34 ? up : assetMode ? frontUp : shot === "front" ? up : sheet;
+const singleView = project34 ? "34" : assetMode || shot === "front" ? "front" : null;
 if (!["marigold", "hunyuan", "none"].includes(values.albedo!)) throw new Error("--albedo: marigold, hunyuan, none");
 const albedoImage = values.albedo === "none" ? sheetImage : join(out, `${basename(sheetImage, ".png")}_albedo.png`);
 await step(albedoImage, `albedo ${values.albedo}`, () => {
@@ -249,9 +258,12 @@ await step(albedoImage, `albedo ${values.albedo}`, () => {
   console.log(proc.stdout.toString().trim());
 });
 
-const spec = join(out, `${modelName}.sheet.json`);
+// Rzut z 3/4 to wariant obok rzutu z przodu: GUI bierze `<model>.sheet.json` obok modelu, więc dostaje własny symlink.
+const specName = project34 ? `${modelName}_34` : modelName;
+if (project34 && !existsSync(join(out, `${specName}.glb`))) symlinkSync(basename(model), join(out, `${specName}.glb`));
+const spec = join(out, `${specName}.sheet.json`);
 await step(spec, "opis rzutów", () => {
-  const args = singleFront ? [albedoImage, spec, "--views", "front"] : [albedoImage, spec];
+  const args = singleView ? [albedoImage, spec, "--views", singleView] : [albedoImage, spec];
   const proc = Bun.spawnSync(["bun", join(import.meta.dir, "sheet-spec.ts"), ...args]);
   console.log(proc.stdout.toString().trim());
   if (proc.exitCode !== 0) throw new Error(`sheet-spec: ${proc.stderr.toString()}`);
@@ -279,15 +291,16 @@ if (!specJson.depth) {
   console.log(`opis rzutów: głębia ${depthInfo.width}×${depthInfo.height} → ${spec}`);
 }
 
-// Poza rzutu z frontu (`pose.ts`): generator rysuje ujęcie z przodu z innej kamery niż płótno (typewriter: z góry
-// o 13°), więc kąty, skala, środek i perspektywa z Depth Pro idą do `sheet.json` z sylwetki, raz, przed GUI.
+// Poza rzutu (`pose.ts`): generator rysuje ujęcie z przodu z innej kamery niż płótno (typewriter: z góry o 13°), a kamery
+// ujęcia 3/4 względem modelu Trellisa nikt nie zna, więc kąty, skala, środek i perspektywa z Depth Pro idą do `sheet.json`
+// z sylwetki, raz, przed GUI.
 if (assetMode && !JSON.parse(readFileSync(spec, "utf8")).views[0]?.pose) {
   const proc = Bun.spawnSync(["bun", join(import.meta.dir, "pose.ts"), spec, model]);
   console.log(proc.stdout.toString().trim());
   if (proc.exitCode !== 0) throw new Error(`pose: ${proc.stderr.toString()}`);
 }
 
-// Ujęcie z przodu z rzutu modelu już leży na modelu: bez wyrównania.
+// Ujęcie z przodu z rzutu modelu i ujęcie 3/4, z którego jest model, już leżą na modelu: bez wyrównania.
 if (assetMode) process.exit(0);
 
 // Obraz rzutów zgięty do sylwetki modelu i wnętrzem do jego tekstury, potem z niskimi częstotliwościami barwy tekstury

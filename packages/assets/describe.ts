@@ -8,6 +8,7 @@
  *
  *   bun describe.ts out/policewoman.png
  *   bun describe.ts --sheet out/sheet.png
+ *   bun describe.ts --gpu-layers 24 out/obraz.png   # przy otwartym GUI
  */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
@@ -53,7 +54,7 @@ const SHEET = {
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
-  options: { sheet: { type: "boolean", default: false }, subject: { type: "boolean", default: false } },
+  options: { sheet: { type: "boolean", default: false }, subject: { type: "boolean", default: false }, "gpu-layers": { type: "string" } },
 });
 const image = positionals[0];
 if (!image) throw new Error("podaj obraz");
@@ -69,7 +70,9 @@ Answer in JSON with these fields, each a short, concrete English phrase or sente
 ${Object.entries(FIELDS).map(([k, v]) => `- ${k}: ${v}`).join("\n")}`;
 
 const started = Date.now();
-const result = await complete({ model: "qwen3-vl-8b", prompt, image, schema, temperature: 0.2, seed: 1 });
+// `--gpu-layers`: część warstw na CPU, gdy kartę zajmuje GUI (model z wizją potrzebuje ok. 7.5 GB).
+const gpuLayers = values["gpu-layers"] ? Number(values["gpu-layers"]) : undefined;
+const result = await complete({ model: "qwen3-vl-8b", prompt, image, schema, temperature: 0.2, seed: 1, gpuLayers });
 const output = image.replace(/\.png$/i, values.subject ? ".subject.json" : values.sheet ? ".sheet-describe.json" : ".describe.json");
 writeFileSync(output, `${JSON.stringify(result.json ?? result.text, null, 2)}\n`);
 console.log(`${((Date.now() - started) / 1000).toFixed(0)} s → ${output}`);

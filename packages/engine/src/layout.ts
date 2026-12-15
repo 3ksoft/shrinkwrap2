@@ -116,6 +116,14 @@ export const CARVE_LINES = 253;
 export const CARVE_DEPTH = 4;
 /** Domyślna liczba rund wygładzania powietrza po rzeźbieniu liniami (`smoothAir`). */
 export const CARVE_SMOOTH = 4;
+/**
+ * Zamykanie tuneli (`Params.tunnelRadius` = K komórek): rundy odrostu powietrza na warstwę zasięgu, każda po ośmiu
+ * podkratkach (`growAir`). Rekord `carvePass` to 8 · warstwa + podkratka, więc K ≤ TUNNEL_MAX_RADIUS.
+ */
+export const TUNNEL_ROUNDS = 2;
+export const TUNNEL_MAX_RADIUS = Math.floor((2 * CARVE_LINES) / 8) - 1;
+/** Rundy etykietowania kawałków folii (`linkLabels` i dwa `jumpLabels`). */
+export const COMPONENT_ROUNDS = 32;
 /** Rekordy `triDraw`: 0 rysuje folię, 1 + k rysuje ją dla rzutu arkusza k (firstInstance = k). */
 export const FOIL_DRAWS = 4;
 /** Promienie na rzut, rozłożone w stożku tolerancji `Params.viewCone`. */
@@ -300,10 +308,21 @@ export const SHADER_NAMES = [
   "fillTargetBins",
   "chordFoil",
   "pushFoil",
+  "depthAir",
+  "erodeAir",
+  "seedCore",
+  "floodCore",
+  "reachAir",
+  "spreadReach",
+  "growAir",
+  "seedLabels",
+  "linkLabels",
+  "jumpLabels",
+  "countComponents",
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "mirror", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "crease", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "mirror", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "crease", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap", "tunnel"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {

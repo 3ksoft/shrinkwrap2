@@ -12,6 +12,10 @@
 // Lustro (`cutPasses`, `mirrorPasses`): połowa sześcianu dociągnięta do płaszczyzny i odbita względem niej to zaokrąglony
 // prostopadłościan a × a × 2L (Steiner: V = abc + 2s(ab + bc + ca) + πs²(a + b + c) + 4πs³/3, A = 2(ab + bc + ca) +
 // 2πs(a + b + c) + 4πs²), χ 2, rozmaitość, bez zaślepki.
+// Pokrywka (`cutLid`): sześcian bez dolnej ściany przecięty przy y = −0.3. Z pokrywką flood nie wchodzi od spodu, wnętrze
+// zostaje błotkiem i folia jest ta sama co pełnego sześcianu przeciętego tą płaszczyzną (wzór wyżej), χ 2; bez pokrywki
+// wnętrze jest powietrzem, folia jest skorupą i objętości zostaje mniej niż połowa. Na pełnym sześcianie pokrywka nic nie
+// zmienia (objętość do 0.001 %: kolejność trójkątów z liczników atomowych zmienia ostatnie bity sumy).
 import { buildMud, buildSurface, cube, cutPasses, median, mirrorPasses, p, polyhedronOffset, r, run, SAMPLES, tube, type Mesh, type Timing, type Vec3 } from "./common";
 
 const A = 1;
@@ -32,7 +36,7 @@ const cuts: Cut[] = [
   { name: "z < 0.3", axis: 2, sign: -1, at: 0.3 },
 ];
 
-async function foil(res: number, cut: Cut, mud: "flood" | "views", levels: number, mesh: Mesh = box, mirror = false) {
+async function foil(res: number, cut: Cut, mud: "flood" | "views", levels: number, mesh: Mesh = box, mirror = false, lid = false, tunnel = 0) {
   const timing: Timing = new Map();
   // Kratka jak w `buildMud`, podana jawnie, żeby płaszczyznę postawić na ścianie voxela.
   const h = (A + 2 * SKIN) / (res - 8);
@@ -40,7 +44,7 @@ async function foil(res: number, cut: Cut, mud: "flood" | "views", levels: numbe
   const plane = origin + Math.round((cut.at - origin) / h) * h;
   const normal: Vec3 = [0, 0, 0];
   normal[cut.axis] = cut.sign;
-  await buildMud(timing, mesh, res, SKIN, { mud, grid: { h, origin }, cut: { normal, offset: cut.sign * plane } });
+  await buildMud(timing, mesh, res, SKIN, { mud, grid: { h, origin }, cut: { normal, offset: cut.sign * plane, lid }, tunnel });
   await buildSurface(timing, res, levels);
   if (mirror) await run(timing, [...cutPasses(res), ...mirrorPasses()]);
   await run(timing, [
@@ -141,6 +145,63 @@ for (const res of [64, 128]) {
       `res ${res} lustro ${cut.name.padEnd(8)}: pole ${area.toFixed(4)} / ${e.area.toFixed(4)} (${ea.toFixed(3)} %), objętość ${volume.toFixed(4)} / ${e.volume.toFixed(4)} (${ev.toFixed(3)} %), χ ${first.chi}`,
     );
   }
+}
+// Sześcian bez dolnej ściany (trójkąty z trzema wierzchołkami na y = −a/2).
+const openBox: Mesh = { verts: box.verts, tris: box.tris.filter((t) => !t.every((v) => box.verts[v]![1] === -A / 2)) };
+const base: Cut = { name: "y < −0.3", axis: 1, sign: -1, at: -0.3 };
+for (const res of [64, 128]) {
+  const lidded: Foil[] = [];
+  const open: Foil[] = [];
+  const solid: Foil[] = [];
+  const solidLid: Foil[] = [];
+  for (let i = 0; i < SAMPLES; i++) {
+    lidded.push(await foil(res, base, "flood", 0, openBox, false, true));
+    open.push(await foil(res, base, "flood", 0, openBox));
+    solid.push(await foil(res, base, "flood", 0, box));
+    solidLid.push(await foil(res, base, "flood", 0, box, false, true));
+  }
+  const first = lidded[0]!;
+  const e = first.expect;
+  const area = median(lidded.map((x) => x.area));
+  const volume = median(lidded.map((x) => x.volume));
+  const openVolume = median(open.map((x) => x.volume));
+  const solidVolume = median(solid.map((x) => x.volume));
+  const solidLidVolume = median(solidLid.map((x) => x.volume));
+  const chamfer = (e.area - area) / (first.h * first.perimeter);
+  const ev = pct(volume, e.volume);
+  const topology = lidded.every((x) => x.chi === 2 && x.manifold);
+  check(
+    topology && chamfer >= 0 && chamfer <= 0.75 && Math.abs(ev) <= 0.5 && openVolume < 0.5 * e.volume && Math.abs(pct(solidLidVolume, solidVolume)) <= 0.001,
+    `res ${res} pokrywka ${base.name}: pole ${area.toFixed(4)} / ${e.area.toFixed(4)} (brak ${chamfer.toFixed(2)} h na długość krawędzi), ` +
+      `objętość ${volume.toFixed(4)} / ${e.volume.toFixed(4)} (${ev.toFixed(3)} %), bez pokrywki ${openVolume.toFixed(4)}, ` +
+      `pełny sześcian ${solidVolume.toFixed(4)} / z pokrywką ${solidLidVolume.toFixed(4)}, χ ${lidded.map((x) => `${x.chi}${x.manifold ? "" : "!"}`).join(" ")}`,
+  );
+}
+// Ta sama kostka z otworem 0.083 × 0.083 w ścianie +x: flood wchodzi nim do wnętrza mimo pokrywki. Zamykanie tuneli (K 4 przy
+// 64, 8 przy 128) zatyka otwór, a rdzeń nie wchodzi do wnętrza od strony płaszczyzny, więc folia wraca do pełnego sześcianu.
+const hole = 2 / 48;
+const holed: Mesh = {
+  verts: openBox.verts,
+  tris: openBox.tris.filter((t) => !t.every((v) => {
+    const [x, y, z] = box.verts[v]!;
+    return x === A / 2 && Math.abs(y) <= hole + 1e-9 && Math.abs(z) <= hole + 1e-9;
+  })),
+};
+for (const [res, tunnel] of [[64, 4], [128, 8]] as const) {
+  const shut: Foil[] = [];
+  const open: Foil[] = [];
+  for (let i = 0; i < SAMPLES; i++) {
+    shut.push(await foil(res, base, "flood", 0, holed, false, true, tunnel));
+    open.push(await foil(res, base, "flood", 0, holed, false, true));
+  }
+  const e = shut[0]!.expect;
+  const volume = median(shut.map((x) => x.volume));
+  const openVolume = median(open.map((x) => x.volume));
+  const ev = pct(volume, e.volume);
+  check(
+    shut.every((x) => x.chi === 2 && x.manifold) && Math.abs(ev) <= 0.5 && openVolume < 0.5 * e.volume,
+    `res ${res} pokrywka z otworem w ścianie, tunele K ${tunnel}: objętość ${volume.toFixed(4)} / ${e.volume.toFixed(4)} (${ev.toFixed(3)} %), bez zamykania ${openVolume.toFixed(4)}, χ ${shut[0]!.chi}`,
+  );
 }
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);

@@ -12,7 +12,7 @@
 import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 
-const MAGICK = "/nix/store/i22x77kkpiss54gc4xrddx5kv7bk8inf-imagemagick-7.1.2-31/bin/magick";
+import { MAGICK } from "./alpha";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,

@@ -130,7 +130,12 @@ export const PROPS: Record<string, string> = {
   hypnocrystal: "a crystal embedded in a metal base",
   bracelet: "a metal bracelet with a small embedded brass inlays",
   lamp: "A desk lamp",
-  typewriter: "A mechanical typewriter with a black metal body and round keys."
+  typewriter: "A mechanical typewriter with a black metal body and round keys.",
+  chapel: "a small whitewashed stone chapel with a domed bell tower and a red tiled roof",
+  // The Miner (theminer/assets/prompts.ts — tam pełne prompty ujęć; tu tylko krótki opis przy --image).
+  miner_winch: "a hand-cranked wooden mine windlass with a rope drum on two trestles",
+  miner_barrel: "an oak barrel with iron hoops lying on a wooden cradle",
+  miner_altar: "a small altar carved from grey-white rock salt with a salt cross",
 };
 
 export const PROP_STYLE: AssetPrompt["style"] = {

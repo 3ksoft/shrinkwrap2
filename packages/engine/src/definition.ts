@@ -291,6 +291,25 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     commitAir: program("commitAir", { params: uniform(params), airNext: read(airNext), air }, { size: cell, includes: ["grid"] }),
     dropAir: program("dropAir", { params: uniform(params), dist, skin: read(skin), air }, { size: cell, includes: ["grid"] }),
     cutAir: program("cutAir", { params: uniform(params), air }, { size: cell, includes: ["grid"] }),
+    // Zamykanie tuneli: głębokość i zasięg powietrza w `airNext` (wygładzanie po liniach już go wtedy nie używa).
+    depthAir: program("depthAir", { params: uniform(params), air: read(air), airDepth: airNext }, { size: cell, includes: ["grid"] }),
+    erodeAir: program("erodeAir", { params: uniform(params), airDepth: airNext }, { size: cell, includes: ["grid"] }),
+    seedCore: program("seedCore", { params: uniform(params), airDepth: read(airNext), air }, { size: cell, includes: ["grid"] }),
+    floodCore: program("floodCore", {
+      params: uniform(params),
+      sweep: dynamic(sweep, SWEEP_BYTES),
+      airDepth: read(airNext),
+      air,
+      mudStats,
+    }, { size: line, includes: ["grid"] }),
+    reachAir: program("reachAir", { params: uniform(params), air: read(air), airDepth: airNext }, { size: cell, includes: ["grid"] }),
+    spreadReach: program("spreadReach", { params: uniform(params), airDepth: airNext }, { size: cell, includes: ["grid"] }),
+    growAir: program("growAir", {
+      params: uniform(params),
+      carvePass: dynamic(carvePass, CARVE_BYTES),
+      airDepth: read(airNext),
+      air,
+    }, { size: cell, includes: ["grid", "mesh", "tunnel"] }),
     clampCut: program("clampCut", { params: uniform(params), counts, verts }, { params: wideParams, includes: ["grid"] }),
     clearCutDepth: program("clearCutDepth", { params: uniform(params), cutDepth }, { params: wideParams, includes: ["grid"] }),
     splatCutDepth: program("splatCutDepth", { params: uniform(params), counts, verts: read(verts), tris: read(tris), cutDepth }, { includes: ["grid", "cutDepth"] }),
@@ -780,6 +799,11 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       params: finalizeParams,
       includes: ["reduce"],
     }),
+    // Kawałki folii: etykiety wierzchołków w `vertClaim` (rezerwacje kolapsu i szew lustra są wtedy już niepotrzebne).
+    seedLabels: program("seedLabels", { counts, meshStats, label: vertClaim }, { params: wideParams }),
+    linkLabels: program("linkLabels", { counts, edges: read(edges), label: vertClaim }, { params: wideParams }),
+    jumpLabels: program("jumpLabels", { counts, label: vertClaim }, { params: wideParams }),
+    countComponents: program("countComponents", { counts, meshStats, label: vertClaim }, { params: wideParams }),
     clearGap: program("clearGap", { params: uniform(params), foilDist, foilTri, gapStats, gapHistogram }, {
       size: cell,
       includes: ["grid", "gap"],

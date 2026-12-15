@@ -25,6 +25,9 @@ import {
   CARVE_LINES,
   CARVE_DEPTH,
   CARVE_SMOOTH,
+  COMPONENT_ROUNDS,
+  TUNNEL_MAX_RADIUS,
+  TUNNEL_ROUNDS,
   CARVE_WIDTH,
   LIMITS,
   LINE_GROUP,
@@ -50,6 +53,11 @@ export type ShrinkwrapEngine = Awaited<ReturnType<typeof createEngine>>;
 const FLOOD_ROUNDS = 8;
 /** Przejścia seed → flood → naprawa konfiguracji krytycznych, też stała liczba. */
 const REPAIR_PASSES = 4;
+/**
+ * Docelowy czas jednego submitu długiej pętli budowy folii (ms). Przeglądarka zabija GPU po kilku sekundach jednego
+ * submitu, a między submitami maluje klatki.
+ */
+const SUBMIT_MS = 100;
 /** Żądany skin: praktycznie zero, więc engine bierze podłogę SKIN_FLOOR · h. */
 const SKIN = 1e-9;
 /** Własności celu (widoczność, symetria) liczy się raz po wczytaniu, w najwyższej rozdzielczości kratki. */
@@ -83,6 +91,8 @@ export interface FoilStats {
   repaired: number;
   /** Rundy naprawy, które coś zwinęły; równe limitowi `setRepair` znaczy, że naprawa nie doszła do zbieżności. */
   repairRounds: number;
+  /** Kawałki folii (spójne składowe po krawędziach); genus = kawałki − χ/2. */
+  components: number;
   /** Próbki powietrza zamienione w błotko przez naprawę konfiguracji krytycznych. */
   repairs: number;
   /** Skin po podłodze: max(skin, SKIN_FLOOR · h); poniżej błotko przestaje być szczelne. */
@@ -123,6 +133,8 @@ type ParamsRecord = {
   carveDepth: number;
   cutNormal: [number, number, number];
   cutOffset: number;
+  cutLid: number;
+  tunnelRadius: number;
 };
 
 export async function createEngine() {
@@ -190,6 +202,8 @@ export async function createEngine() {
     carveDepth: CARVE_DEPTH,
     cutNormal: [0, 0, 0],
     cutOffset: 0,
+    cutLid: 0,
+    tunnelRadius: 0,
   };
   const writeParams = () => resources.params.write(params);
   writeParams();
@@ -223,6 +237,10 @@ export async function createEngine() {
   let cut: Cut | null = null;
   /** Lustro folii względem płaszczyzny odcięcia po dociągnięciu do niej. */
   let mirror = false;
+  /** Pokrywka na płaszczyźnie odcięcia: flood nie wchodzi od strony odciętej (tylko przy błotku `flood`). */
+  let lid = false;
+  /** Zamykanie tuneli po zbudowaniu powietrza błotka: promień K w komórkach (przeloty węższe niż ok. 2K komórek), 0 wyłącza. */
+  let tunnel = 0;
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
   const gridFor = (res: number) => {
     const h = (2 + 2 * SKIN) / (res - 8);
@@ -239,7 +257,7 @@ export async function createEngine() {
   };
   const setGrid = (res: number, plane: CutPlane | null) => {
     const { h, origin } = gridFor(res);
-    Object.assign(params, { origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h, cutNormal: plane?.normal ?? [0, 0, 0], cutOffset: plane?.offset ?? 0 });
+    Object.assign(params, { origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h, cutNormal: plane?.normal ?? [0, 0, 0], cutOffset: plane?.offset ?? 0, cutLid: plane && lid && mudMode === "flood" ? 1 : 0, tunnelRadius: tunnel });
     writeParams();
     return h;
   };
@@ -309,34 +327,61 @@ export async function createEngine() {
     /**
      * Błotko wokół celu i siatka folii z niego (Surface Nets), razem z jej polem i objętością.
      */
-    async buildFoil(res: number): Promise<FoilStats> {
+    async buildFoil(res: number, onStage?: (label: string) => void): Promise<FoilStats> {
       const plane = cutPlane(res);
       const h = setGrid(res, plane);
       const cells = Math.ceil(res / CELL_GROUP);
       const lines = Math.ceil(res / LINE_GROUP);
       const grid = { workgroups: [cells, cells, cells] } as const;
-          // Naprawa stawia ściany w `skin`, a `air` odbudowuje dopiero kolejny flood albo rzeźbienie, więc
-          // ostatnim krokiem jest powietrze.
-      const carveMud = (pass: ComputePassRunner, grid: { workgroups: readonly [number, number, number] }, lines: number) => {
-          for (let repair = 0; repair <= REPAIR_PASSES; repair++) {
-            if (repair > 0) pass.run(programs.repairMud, grid);
-            // Linie na wylot liczą się raz; kolejne przebiegi naprawy tylko zabierają powietrze nowym ścianom (`dropAir`).
-            if (mudMode === "views" && repair > 0) {
+      // Budowa idzie etapami: każdy to osobny submit i czekanie na kolejkę, a długie pętle idą kawałkami. Pierwsza
+      // runda pętli idzie sama i jest mierzona, kolejne kawałki mają tyle rund, żeby submit trwał ok. SUBMIT_MS: koszt
+      // rundy zależy od res i gęstości celu (owijanie przy niskiej res na celu z milionami trójkątów to sekundy). Między
+      // kawałkami przeglądarka maluje klatki (przycisk, pasek), a GUI dostaje nazwę etapu.
+      const stage = async (label: string, encode: (pass: ComputePassRunner) => void) => {
+        onStage?.(label);
+        sw.engine.submit((encoder) => encoder.compute({ label }, encode));
+        await device.queue.onSubmittedWorkDone();
+      };
+      const rounds = async (label: string, count: number, encode: (pass: ComputePassRunner, round: number) => void) => {
+        let chunk = 1;
+        for (let start = 0; start < count; ) {
+          const end = Math.min(count, start + chunk);
+          const t0 = performance.now();
+          await stage(count > 1 ? `${label} ${end}/${count}` : label, (pass) => {
+            for (let round = start; round < end; round++) encode(pass, round);
+          });
+          const perRound = (performance.now() - t0) / (end - start);
+          chunk = Math.max(1, Math.min(4 * chunk, Math.floor(SUBMIT_MS / Math.max(perRound, 0.01))));
+          start = end;
+        }
+      };
+      // Naprawa stawia ściany w `skin`, a `air` odbudowuje dopiero kolejny flood albo rzeźbienie, więc
+      // ostatnim krokiem jest powietrze.
+      const carveMud = async () => {
+        for (let repair = 0; repair <= REPAIR_PASSES; repair++) {
+          const label = repair > 0 ? `mud repair ${repair}/${REPAIR_PASSES}` : "mud";
+          // Linie na wylot liczą się raz; kolejne przebiegi naprawy tylko zabierają powietrze nowym ścianom (`dropAir`).
+          if (mudMode === "views" && repair > 0) {
+            await stage(label, (pass) => {
+              pass.run(programs.repairMud, grid);
               pass.run(programs.dropAir, grid);
               pass.run(programs.cutAir, grid);
-              continue;
-            }
+            });
+            if (tunnel > 0) await closeTunnels(label);
+            continue;
+          }
+          await stage(label, (pass) => {
+            if (repair > 0) pass.run(programs.repairMud, grid);
             pass.run(programs.seedAir, grid);
-            if (mudMode === "views") {
-              pass.run(programs.markWide, grid);
-              for (let k = 0; k < CARVE_LINES; k++) pass.run(programs.carveView, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } });
-              if (narrowLines) {
-                for (let k = CARVE_LINES; k < 2 * CARVE_LINES; k++) pass.run(programs.carveView, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } });
-              }
-              // Płytkie kopanie: linie trafiające w model w obu zwrotach, od powietrza na wylot najwyżej `params.carveDepth`.
-              if (params.carveDepth > 0) {
-                for (let k = 0; k < 2 * CARVE_LINES; k++) pass.run(programs.carveShallow, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } });
-              }
+            if (mudMode === "views") pass.run(programs.markWide, grid);
+          });
+          if (mudMode === "views") {
+            const carve = (program: typeof programs.carveView) => (pass: ComputePassRunner, k: number) =>
+              pass.run(program, grid, { dynamicOffsets: { carvePass: k * UNIFORM_STRIDE } });
+            await rounds(`${label}: carving`, (narrowLines ? 2 : 1) * CARVE_LINES, carve(programs.carveView));
+            // Płytkie kopanie: linie trafiające w model w obu zwrotach, od powietrza na wylot najwyżej `params.carveDepth`.
+            if (params.carveDepth > 0) await rounds(`${label}: digging`, 2 * CARVE_LINES, carve(programs.carveShallow));
+            await stage(`${label}: smoothing`, (pass) => {
               // Wygładzanie: sterczące komórki błotka i ślepe dołki powietrza.
               for (let round = 0; round < smoothRounds; round++) {
                 pass.run(programs.smoothAir, grid);
@@ -346,311 +391,357 @@ export async function createEngine() {
               for (let round = 0; round < CARVE_WIDTH; round++) pass.run(programs.widenAir, grid, { dynamicOffsets: { carvePass: round * UNIFORM_STRIDE } });
               // Płaszczyzna odcięcia po każdej odbudowie powietrza: naprawa czyta `air`.
               pass.run(programs.cutAir, grid);
-              continue;
-            }
-            for (let round = 0; round < FLOOD_ROUNDS; round++) {
-              for (let axis = 0; axis < 3; axis++) {
-                pass.run(programs.floodAxis, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
-              }
-            }
-            pass.run(programs.cutAir, grid);
+            });
+            if (tunnel > 0) await closeTunnels(label);
+            continue;
           }
+          await rounds(`${label}: flood`, FLOOD_ROUNDS, (pass) => {
+            for (let axis = 0; axis < 3; axis++) {
+              pass.run(programs.floodAxis, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
+            }
+          });
+          await stage(label, (pass) => pass.run(programs.cutAir, grid));
+          if (tunnel > 0) await closeTunnels(label);
+        }
       };
-      sw.engine.submit((encoder) => {
-        encoder.compute({ label: "foil" }, (pass) => {
-          pass.run(programs.clearGrid, grid);
-          pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
-          // Najbliższy trójkąt celu w komórkach pasa: czyta go wypełnianie zakrytego i renderer folii
-          // (wygląd celu pod folią).
-          pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
-          // Kubełki celu: dokładny najbliższy punkt dla owijania.
-          const targetBins = Math.ceil(Math.ceil(res / TARGET_BIN) / CELL_GROUP);
-          pass.run(programs.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] });
-          pass.run(programs.countTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
-          pass.run(programs.scanTargetBins, { workgroups: [1, 1, 1] });
-          pass.run(programs.fillTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
-          if (analyzed && params.visibilityThreshold > 0) {
-            // Wypełnianie zakrytego: jump flooding roznosi najbliższą komórkę celu na całą kratkę,
-            // a komórka z zakrytym najbliższym trójkątem we wnęce staje się błotkiem.
-            pass.run(programs.seedNearTarget, grid);
-            JUMP_STEPS.forEach((_, k) =>
-              pass.run(programs.jumpFloodAll, grid, {
-                dynamicOffsets: { jump: k * UNIFORM_STRIDE },
-                ...(k % 2 ? { resources: { nearSrc: resources.nearB, nearDst: resources.nearA } } : {}),
-              }),
-            );
-            pass.run(programs.markHidden, grid);
-          }
-          carveMud(pass, grid, lines);
-          pass.run(programs.clearMesh, { items: 1 });
-          pass.run(programs.seedAdapt, grid);
-          if (adaptive && analyzed) {
-            for (let level = 1; level <= ADAPT_LEVELS; level++) {
-              const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
-              pass.run(programs.collapseBlocks, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
-            }
-            // Wyrównanie 2:1: sąsiednie liście różnią się najwyżej o poziom, inaczej trójkąty na styku się zawijały.
-            for (let round = 0; round < BALANCE_ROUNDS; round++) {
-              for (let level = ADAPT_LEVELS; level >= 2; level--) {
-                const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
-                pass.run(programs.balanceLeaves, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
-              }
-            }
-          }
-          pass.run(programs.buildVertices, grid);
-          pass.run(programs.buildTriangles, grid);
-          pass.run(programs.countNonManifold, grid);
-          pass.run(programs.prepareDispatch, { items: 1 });
-          // Dociąganie na offset, rundy więzu cięciw (żadna nie wchodzi bliżej celu niż offset) i długości
-          // spoczynkowe krawędzi z nowych pozycji. Liczb wierzchołków i krawędzi CPU nie zna: dispatch na
-          // limit bufora, wątki ponad licznik wychodzą od razu.
-          // Lista sąsiadów (CSR wierzchołek → krawędzie): zliczenie, suma prefiksowa, wypełnienie, sortowanie.
-          const adjacency = () => {
-            pass.run(programs.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            pass.run(programs.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-            pass.run(programs.scanAdjacency, { workgroups: [1, 1, 1] });
-            pass.run(programs.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-            pass.run(programs.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-          };
-          const relaxation = () => {
-            for (let round = 0; round < RELAX_ROUNDS; round++) {
-              pass.run(programs.relaxFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            }
-          };
-          // Upraszczanie QEM: kwadryki z obecnej siatki, potem rundy kolapsów do punktu najmniejszego kosztu
-          // (koszt ≤ tolerancja² z widoczności), z kontrolą wachlarza i odstępu od celu, kompaktowaniem i CSR.
-          const simplification = () => {
-            pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-            pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-            pass.run(programs.initQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            for (let round = 0; round < SIMPLIFY_ROUNDS; round++) {
-              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.edgeCost, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.proposeSimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.mergeQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.applySimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
-              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
-              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.finishSimplify, { items: 1 });
-              pass.run(programs.prepareDispatch, { items: 1 });
-              adjacency();
-            }
-          };
-          adjacency();
-          // Kolaps krótkich krawędzi z Surface Nets (pary niemal pokrywających się wierzchołków przy ścianach
-          // błotka): rundy z kompaktowaniem siatki i nowym CSR.
-          if (collapse) {
-            for (let round = 0; round < COLLAPSE_ROUNDS; round++) {
-              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.proposeCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
-              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
-              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.finishCompact, { items: 1 });
-              pass.run(programs.prepareDispatch, { items: 1 });
-              adjacency();
-            }
-          }
-          // Owijanie: wierzchołki z masą i górna granica kontaktu, krawędź → trójkąty dla normalnych, potem podstepy:
-          // krawędzie skrócone względem obecnej długości, ssanie w stronę celu, iteracje Jacobiego więzów krawędzi z kontaktem
-          // po każdej i kontakt cięciw; na końcu długości spoczynkowe z nowych pozycji.
-          // Wierzchołki bez masy wśród owiniętych sąsiadów: w dół na ich odległość od celu (kolce). Po owijaniu i drugi raz
-          // po upraszczaniu, które scala wierzchołki i zostawia nowe kolce.
-          const settle = () => {
-            pass.run(programs.settleHeld, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-          };
-          const wrapping = () => {
-            pass.run(programs.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            // Offset kontaktu: bazowy albo z wygładzonej skali długości krawędzi (`params.pullEdge`).
-            pass.run(programs.edgeScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            for (let round = 0; round < WRAP_SCALE_ROUNDS; round++) {
-              pass.run(programs.spreadScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.commitScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            }
-            pass.run(programs.wrapOffset, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-            pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-            // Odwzorowanie offsetu: rundy celu, kroku z kontrolą wachlarza i kontaktu cięciw, bez naciągu i ssania.
-            for (let round = 0; map && round < MAP_ROUNDS; round++) {
-              pass.run(programs.mapGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.mapStep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            }
-            for (let step = 0; !map && step < WRAP_SUBSTEPS; step++) {
-              pass.run(programs.wrapRest, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.suckFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              for (let k = 0; k < WRAP_ITERATIONS; k++) {
-                pass.run(programs.solveDistance, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-                pass.run(programs.chebyshev, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) }, { dynamicOffsets: { iteration: k * UNIFORM_STRIDE } });
-                pass.run(programs.contactFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              }
-              pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            }
-            settle();
-            pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          };
-          // Dociąganie na offset owijaniem (przed upraszczaniem) albo krokiem do najbliższego punktu.
-          const nearest = pull && !wrap;
-          if (pull && wrap) wrapping();
-          // Flipy wzdłuż grani: przekątne przecinające grań na skos stają się krawędziami grani (krawędź → trójkąty,
-          // sąsiedzi trójkątów, kandydaci, flipy, nowe CSR).
-          if (pull && wrap && crease) {
-            for (let round = 0; round < CREASE_ROUNDS; round++) {
-              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.proposeCrease, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              adjacency();
-            }
-          }
-          if (!nearest && simplify) simplification();
-          if (pull && wrap && simplify) settle();
-          if (nearest) {
-            // Krok do najbliższego punktu celu na offsecie, uśredniony z sąsiadami (bez fałd na nierównościach
-            // drobniejszych niż krok siatki), potem zapas dla więzu cięciw.
-            pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            pass.run(programs.smoothPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            pass.run(programs.finishPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            if (relax) relaxation();
-            // Flipy spłaszczonych trójkątów (krawędź → trójkąty, kandydaci, flipy, nowe CSR) i druga
-            // relaksacja już na nowej topologii.
-            if (relax && flip) {
-              for (let round = 0; round < FLIP_ROUNDS; round++) {
-                pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-                pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-                pass.run(programs.proposeFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-                pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-                pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-                adjacency();
-              }
-              relaxation();
-            }
-            // Upraszczanie po ułożeniu folii, przed więzem cięciw (ten pilnuje odstępu nowych, dłuższych cięciw).
-            if (simplify) simplification();
-            for (let round = 0; round < PULL_ROUNDS; round++) {
-              pass.run(programs.pushChords, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.pushVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            }
-            pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          }
-          // Dociągnięcie do płaszczyzny odcięcia: wierzchołki widoczne z niej bliżej niż CUT_REACH idą na nią (mapa głębi zaślepki).
-          // Przed naprawą, która poprawia zagięcia przy przekroju.
-          if (plane) {
-            pass.run(programs.clearCutDepth, { workgroups: wideWorkgroups(res * res) });
-            pass.run(programs.splatCutDepth, { indirectBuffer: resources.triDispatch });
-            pass.run(programs.pullToCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-            // Lustro: zaślepka wylatuje, reszta dostaje odbitą kopię zszytą na szwie, potem kompaktowanie i CSR; naprawa,
-            // pomiary i rzut arkusza idą już na pełnej siatce.
-            if (mirror) {
-              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.markSeam, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
-              pass.run(programs.mirrorVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.mirrorEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.mirrorKeep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.mirrorTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
-              pass.run(programs.startMirror, { items: 1 });
-              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
-              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
-              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.finishMirror, { items: 1 });
-              pass.run(programs.prepareDispatch, { items: 1 });
-              adjacency();
-            }
-          }
-          // Naprawa: kontrola folii, potem kolaps krawędzi trójkątów przecinających się, igieł i odwróconych (lokalna
-          // decymacja), z kompaktowaniem i nowym CSR.
-          if (repairRounds > 0) {
-            const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
-            for (let round = 0; round < repairRounds; round++) {
-              pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
-              pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.countBins, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.scanBins, { workgroups: [1, 1, 1] });
-              pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
-              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
-              pass.run(programs.markRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.proposeRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
-              pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
-              pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-              pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-              pass.run(programs.finishRepair, { items: 1 });
-              pass.run(programs.prepareDispatch, { items: 1 });
-              adjacency();
-            }
+      // Zamykanie tuneli po floodzie albo rzeźbieniu: głębokość powietrza, flood rdzenia, zasięg i odrost warstwami po ośmiu podkratkach.
+      const closeTunnels = async (label: string) => {
+        const half = Math.ceil(Math.ceil(res / 2) / CELL_GROUP);
+        await stage(`${label}: tunnels`, (pass) => {
+          pass.run(programs.depthAir, grid);
+          for (let k = 0; k < tunnel; k++) pass.run(programs.erodeAir, grid);
+          pass.run(programs.seedCore, grid);
+        });
+        await rounds(`${label}: tunnel core`, FLOOD_ROUNDS, (pass) => {
+          for (let axis = 0; axis < 3; axis++) {
+            pass.run(programs.floodCore, { workgroups: [lines, lines, 1] }, { dynamicOffsets: { sweep: axis * UNIFORM_STRIDE } });
           }
         });
-        encoder.compute({ label: "measureFoil" }, (pass) => {
-          // Wierzchołki zepchnięte za ścianę odcięcia wracają na nią; z lustrem druga połowa leży za ścianą.
-          if (!(plane && mirror)) pass.run(programs.clampCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-          pass.run(programs.measureMesh, { indirectBuffer: resources.triDispatch });
-          pass.run(programs.finalizeMesh, { workgroups: [1, 1, 1] });
-          // Od strony celu: pole odległości od folii w pasie i najgorsza próbka każdego trójkąta celu.
-          pass.run(programs.clearGap, grid);
-          pass.run(programs.splatFoil, { indirectBuffer: resources.triDispatch });
-          pass.run(programs.splatFoilNearest, { indirectBuffer: resources.triDispatch });
-          pass.run(programs.measureGap, { workgroups: wideWorkgroups(params.targetTriCount) });
-          // Pokrycie: pole widocznego celu na trójkąt folii (najbliższy z tych samych kandydatów) do jego pola.
-          pass.run(programs.clearCover, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+        await stage(`${label}: tunnel reach`, (pass) => {
+          pass.run(programs.reachAir, grid);
+          for (let k = 0; k < tunnel; k++) pass.run(programs.spreadReach, grid);
+        });
+        await rounds(`${label}: tunnel growth`, tunnel * TUNNEL_ROUNDS, (pass, round) => {
+          const layer = 1 + Math.floor(round / TUNNEL_ROUNDS);
+          for (let sub = 0; sub < 8; sub++) {
+            pass.run(programs.growAir, { workgroups: [half, half, half] }, { dynamicOffsets: { carvePass: (8 * layer + sub) * UNIFORM_STRIDE } });
+          }
+        });
+      };
+      // Lista sąsiadów (CSR wierzchołek → krawędzie): zliczenie, suma prefiksowa, wypełnienie, sortowanie.
+      const adjacency = (pass: ComputePassRunner) => {
+        pass.run(programs.clearAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        pass.run(programs.countAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.scanAdjacency, { workgroups: [1, 1, 1] });
+        pass.run(programs.fillAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+      };
+      const relaxation = (pass: ComputePassRunner) => {
+        for (let round = 0; round < RELAX_ROUNDS; round++) {
+          pass.run(programs.relaxFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        }
+      };
+      // Upraszczanie QEM: kwadryki z obecnej siatki, potem rundy kolapsów do punktu najmniejszego kosztu
+      // (koszt ≤ tolerancja² z widoczności), z kontrolą wachlarza i odstępu od celu, kompaktowaniem i CSR.
+      const simplification = async () => {
+        await stage("simplifying", (pass) => {
+          pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.initQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        });
+        await rounds("simplifying", SIMPLIFY_ROUNDS, (pass) => {
           pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
           pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
           pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          pass.run(programs.measureCover, { workgroups: wideWorkgroups(params.targetTriCount) });
-          pass.run(programs.finalizeCover, { indirectBuffer: resources.triDispatch });
-          // Samoprzecięcia i igły: niezmienniki siatki, które będą pilnować każdej operacji na niej.
-          const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
-          pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
-          pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
-          pass.run(programs.countBins, { indirectBuffer: resources.triDispatch });
-          pass.run(programs.scanBins, { workgroups: [1, 1, 1] });
-          pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
-          pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
-          pass.run(programs.checkAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          // Załamania (krawędź → trójkąty z pokrycia wyżej) i odległość wierzchołków folii od celu.
-          pass.run(programs.measureFolds, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-          pass.run(programs.clearContact, { items: 1 });
-          pass.run(programs.measureContact, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.edgeCost, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.proposeSimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.mergeQuadrics, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.applySimplify, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+          pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+          pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.finishSimplify, { items: 1 });
+          pass.run(programs.prepareDispatch, { items: 1 });
+          adjacency(pass);
         });
+      };
+      // Owijanie: wierzchołki z masą i górna granica kontaktu, krawędź → trójkąty dla normalnych, potem podstepy:
+      // krawędzie skrócone względem obecnej długości, ssanie w stronę celu, iteracje Jacobiego więzów krawędzi z kontaktem
+      // po każdej i kontakt cięciw; na końcu długości spoczynkowe z nowych pozycji.
+      // Wierzchołki bez masy wśród owiniętych sąsiadów: w dół na ich odległość od celu (kolce). Po owijaniu i drugi raz
+      // po upraszczaniu, które scala wierzchołki i zostawia nowe kolce.
+      const settle = (pass: ComputePassRunner) => {
+        pass.run(programs.settleHeld, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+      };
+      const wrapping = async () => {
+        await stage("wrapping", (pass) => {
+          pass.run(programs.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          // Offset kontaktu: bazowy albo z wygładzonej skali długości krawędzi (`params.pullEdge`).
+          pass.run(programs.edgeScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          for (let round = 0; round < WRAP_SCALE_ROUNDS; round++) {
+            pass.run(programs.spreadScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.commitScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          }
+          pass.run(programs.wrapOffset, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+        });
+        // Odwzorowanie offsetu: rundy celu, kroku z kontrolą wachlarza i kontaktu cięciw, bez naciągu i ssania.
+        if (map) {
+          await rounds("wrapping", MAP_ROUNDS, (pass) => {
+            pass.run(programs.mapGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.mapStep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
+            pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          });
+        } else {
+          await rounds("wrapping", WRAP_SUBSTEPS, (pass) => {
+            pass.run(programs.wrapRest, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.suckFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            for (let k = 0; k < WRAP_ITERATIONS; k++) {
+              pass.run(programs.solveDistance, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.chebyshev, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) }, { dynamicOffsets: { iteration: k * UNIFORM_STRIDE } });
+              pass.run(programs.contactFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
+            pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
+            pass.run(programs.pushFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          });
+        }
+        await stage("wrapping", (pass) => {
+          settle(pass);
+          pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        });
+      };
+
+      await stage("distance field", (pass) => {
+        pass.run(programs.clearGrid, grid);
+        pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
+        // Najbliższy trójkąt celu w komórkach pasa: czyta go wypełnianie zakrytego i renderer folii
+        // (wygląd celu pod folią).
+        pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
+        // Kubełki celu: dokładny najbliższy punkt dla owijania.
+        const targetBins = Math.ceil(Math.ceil(res / TARGET_BIN) / CELL_GROUP);
+        pass.run(programs.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] });
+        pass.run(programs.countTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
+        pass.run(programs.scanTargetBins, { workgroups: [1, 1, 1] });
+        pass.run(programs.fillTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
+        if (analyzed && params.visibilityThreshold > 0) {
+          // Wypełnianie zakrytego: jump flooding roznosi najbliższą komórkę celu na całą kratkę,
+          // a komórka z zakrytym najbliższym trójkątem we wnęce staje się błotkiem.
+          pass.run(programs.seedNearTarget, grid);
+          JUMP_STEPS.forEach((_, k) =>
+            pass.run(programs.jumpFloodAll, grid, {
+              dynamicOffsets: { jump: k * UNIFORM_STRIDE },
+              ...(k % 2 ? { resources: { nearSrc: resources.nearB, nearDst: resources.nearA } } : {}),
+            }),
+          );
+          pass.run(programs.markHidden, grid);
+        }
+      });
+      await carveMud();
+      await stage("surface", (pass) => {
+        pass.run(programs.clearMesh, { items: 1 });
+        pass.run(programs.seedAdapt, grid);
+        if (adaptive && analyzed) {
+          for (let level = 1; level <= ADAPT_LEVELS; level++) {
+            const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
+            pass.run(programs.collapseBlocks, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
+          }
+          // Wyrównanie 2:1: sąsiednie liście różnią się najwyżej o poziom, inaczej trójkąty na styku się zawijały.
+          for (let round = 0; round < BALANCE_ROUNDS; round++) {
+            for (let level = ADAPT_LEVELS; level >= 2; level--) {
+              const blocks = Math.ceil(Math.ceil((res - 1) / 2 ** level) / CELL_GROUP);
+              pass.run(programs.balanceLeaves, { workgroups: [blocks, blocks, blocks] }, { dynamicOffsets: { adaptPass: (level - 1) * UNIFORM_STRIDE } });
+            }
+          }
+        }
+        pass.run(programs.buildVertices, grid);
+        pass.run(programs.buildTriangles, grid);
+        pass.run(programs.countNonManifold, grid);
+        // Liczb wierzchołków i krawędzi CPU nie zna: dispatch na limit bufora, wątki ponad licznik wychodzą od razu.
+        pass.run(programs.prepareDispatch, { items: 1 });
+        adjacency(pass);
+        // Kolaps krótkich krawędzi z Surface Nets (pary niemal pokrywających się wierzchołków przy ścianach
+        // błotka): rundy z kompaktowaniem siatki i nowym CSR.
+        for (let round = 0; collapse && round < COLLAPSE_ROUNDS; round++) {
+          pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.proposeCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+          pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+          pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.finishCompact, { items: 1 });
+          pass.run(programs.prepareDispatch, { items: 1 });
+          adjacency(pass);
+        }
+      });
+      // Dociąganie na offset owijaniem (przed upraszczaniem) albo krokiem do najbliższego punktu.
+      const nearest = pull && !wrap;
+      if (pull && wrap) await wrapping();
+      // Flipy wzdłuż grani: przekątne przecinające grań na skos stają się krawędziami grani (krawędź → trójkąty,
+      // sąsiedzi trójkątów, kandydaci, flipy, nowe CSR).
+      if (pull && wrap && crease) {
+        await rounds("creases", CREASE_ROUNDS, (pass) => {
+          pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.proposeCrease, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          adjacency(pass);
+        });
+      }
+      if (!nearest && simplify) await simplification();
+      if (pull && wrap && simplify) await stage("settling", settle);
+      if (nearest) {
+        await stage("pulling", (pass) => {
+          // Krok do najbliższego punktu celu na offsecie, uśredniony z sąsiadami (bez fałd na nierównościach
+          // drobniejszych niż krok siatki), potem zapas dla więzu cięciw.
+          pass.run(programs.pullFoil, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.smoothPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          pass.run(programs.finishPull, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          if (relax) relaxation(pass);
+          // Flipy spłaszczonych trójkątów (krawędź → trójkąty, kandydaci, flipy, nowe CSR) i druga
+          // relaksacja już na nowej topologii.
+          if (relax && flip) {
+            for (let round = 0; round < FLIP_ROUNDS; round++) {
+              pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+              pass.run(programs.proposeFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.claimFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              pass.run(programs.applyFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+              adjacency(pass);
+            }
+            relaxation(pass);
+          }
+        });
+        // Upraszczanie po ułożeniu folii, przed więzem cięciw (ten pilnuje odstępu nowych, dłuższych cięciw).
+        if (simplify) await simplification();
+        await stage("pulling", (pass) => {
+          for (let round = 0; round < PULL_ROUNDS; round++) {
+            pass.run(programs.pushChords, { indirectBuffer: resources.triDispatch });
+            pass.run(programs.pushVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          }
+          pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        });
+      }
+      // Dociągnięcie do płaszczyzny odcięcia: wierzchołki widoczne z niej bliżej niż CUT_REACH idą na nią (mapa głębi zaślepki).
+      // Przed naprawą, która poprawia zagięcia przy przekroju.
+      if (plane) {
+        await stage("cut", (pass) => {
+          pass.run(programs.clearCutDepth, { workgroups: wideWorkgroups(res * res) });
+          pass.run(programs.splatCutDepth, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.pullToCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+          // Lustro: zaślepka wylatuje, reszta dostaje odbitą kopię zszytą na szwie, potem kompaktowanie i CSR; naprawa,
+          // pomiary i rzut arkusza idą już na pełnej siatce.
+          if (mirror) {
+            pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+            pass.run(programs.markSeam, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+            pass.run(programs.mirrorVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.mirrorEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.mirrorKeep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.mirrorTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+            pass.run(programs.startMirror, { items: 1 });
+            pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+            pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+            pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+            pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            pass.run(programs.finishMirror, { items: 1 });
+            pass.run(programs.prepareDispatch, { items: 1 });
+            adjacency(pass);
+          }
+        });
+      }
+      // Naprawa: kontrola folii, potem kolaps krawędzi trójkątów przecinających się, igieł i odwróconych (lokalna
+      // decymacja), z kompaktowaniem i nowym CSR.
+      const checkBins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
+      await rounds("repairing", repairRounds, (pass) => {
+        pass.run(programs.clearCheck, { workgroups: [checkBins, checkBins, checkBins] });
+        pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.countBins, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.scanBins, { workgroups: [1, 1, 1] });
+        pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.intersectFoil, { workgroups: [checkBins, checkBins, checkBins] });
+        pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.markRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.proposeRepair, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.claimCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.ringCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.tieCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.applyCollapse, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.scanCompact, { workgroups: [1, 1, 1] });
+        pass.run(programs.moveVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        pass.run(programs.moveVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        pass.run(programs.moveEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.moveTris, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+        pass.run(programs.commitMesh, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.commitVertData, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        pass.run(programs.finishRepair, { items: 1 });
+        pass.run(programs.prepareDispatch, { items: 1 });
+        adjacency(pass);
+      });
+      await stage("measuring", (pass) => {
+        // Wierzchołki zepchnięte za ścianę odcięcia wracają na nią; z lustrem druga połowa leży za ścianą.
+        if (!(plane && mirror)) pass.run(programs.clampCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+        pass.run(programs.measureMesh, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.finalizeMesh, { workgroups: [1, 1, 1] });
+        // Kawałki folii: etykiety wierzchołków po krawędziach, stała liczba rund.
+        const vertGroups = { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) };
+        pass.run(programs.seedLabels, vertGroups);
+        for (let round = 0; round < COMPONENT_ROUNDS; round++) {
+          pass.run(programs.linkLabels, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.jumpLabels, vertGroups);
+          pass.run(programs.jumpLabels, vertGroups);
+        }
+        pass.run(programs.countComponents, vertGroups);
+        // Od strony celu: pole odległości od folii w pasie i najgorsza próbka każdego trójkąta celu.
+        pass.run(programs.clearGap, grid);
+        pass.run(programs.splatFoil, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.splatFoilNearest, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.measureGap, { workgroups: wideWorkgroups(params.targetTriCount) });
+        // Pokrycie: pole widocznego celu na trójkąt folii (najbliższy z tych samych kandydatów) do jego pola.
+        pass.run(programs.clearCover, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
+        pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.linkTriangles, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.measureCover, { workgroups: wideWorkgroups(params.targetTriCount) });
+        pass.run(programs.finalizeCover, { indirectBuffer: resources.triDispatch });
+        // Samoprzecięcia i igły: niezmienniki siatki, które będą pilnować każdej operacji na niej.
+        const bins = Math.ceil(Math.ceil(res / CHECK_BIN) / CELL_GROUP);
+        pass.run(programs.clearCheck, { workgroups: [bins, bins, bins] });
+        pass.run(programs.measureQuality, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.countBins, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.scanBins, { workgroups: [1, 1, 1] });
+        pass.run(programs.binFoil, { indirectBuffer: resources.triDispatch });
+        pass.run(programs.intersectFoil, { workgroups: [bins, bins, bins] });
+        pass.run(programs.checkAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        // Załamania (krawędź → trójkąty z pokrycia wyżej) i odległość wierzchołków folii od celu.
+        pass.run(programs.measureFolds, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+        pass.run(programs.clearContact, { items: 1 });
+        pass.run(programs.measureContact, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
       });
       const [counts, stats, mud, gapStats, gapBins, checkStats, coverBins, contactStats] = await Promise.all([
         resources.counts.readback({ dropIfBusy: false }),
@@ -706,6 +797,16 @@ export async function createEngine() {
     /** Lustro folii względem płaszczyzny odcięcia od następnego `buildFoil` (przy aktywnym odcięciu). */
     setMirror(value: boolean): void {
       mirror = value;
+    },
+
+    /** Pokrywka na płaszczyźnie odcięcia od następnego `buildFoil`: flood nie wchodzi od strony odciętej. */
+    setLid(value: boolean): void {
+      lid = value;
+    },
+
+    /** Zamykanie tuneli od następnego `buildFoil`: promień K w komórkach, 0 wyłącza. */
+    setTunnel(radius: number): void {
+      tunnel = Math.min(Math.max(0, Math.round(radius)), TUNNEL_MAX_RADIUS);
     },
 
     /** Płaszczyzna, którą zbuduje `buildFoil(res)`, do podglądu. */

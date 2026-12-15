@@ -1,6 +1,7 @@
 // Obróbka alfy obrazów z generatora: próg alfy, usuwanie plam i wycinanie tła chroma key.
 
-export const MAGICK = "/nix/store/i22x77kkpiss54gc4xrddx5kv7bk8inf-imagemagick-7.1.2-31/bin/magick";
+/** ImageMagick: zmienna MAGICK albo `magick` z PATH (np. `nix shell nixpkgs#imagemagick`) — ścieżka w /nix/store znika po GC. */
+export const MAGICK = process.env["MAGICK"] ?? Bun.which("magick") ?? "magick";
 /** Tło z promptu „transparent background” ma alfę ~1–5, nie 0. */
 export const ALPHA_FLOOR = 8;
 

@@ -3,14 +3,15 @@
  * Poza rzutu z frontu w `sheet.json` (`views[0].pose`): `fitSheetPose` z GUI na celu i masce wycinka (alfa obrazu),
  * z perspektywą z ogniskowej Depth Pro (`depth.focal`), bez niej ortograficznie. GUI i `align.ts` biorą ją przez
  * `registerSheet`, więc liczy się raz tutaj, a nie przy każdym wczytaniu. Arkusz wyrównany (`alignedFrom`) jest już zgięty
- * do rejestracji z obwiedni i pozy nie dostaje.
+ * do rejestracji z obwiedni i pozy nie dostaje. Rzut `34` (ujęcie 3/4, z którego Trellis zrobił model) ma szeroki przegląd
+ * (`POSE_SWEEP_WIDE`): strona, z której Trellis postawił model względem ujęcia, nie jest znana.
  *
  *   bun pose.ts out/typewriter/typewriter.sheet.json out/typewriter/typewriter.glb
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseModel } from "../gui/src/mesh";
-import { fitSheetPose, registerSheet, type SheetSpec } from "../gui/src/sheet";
+import { fitSheetPose, POSE_SWEEP_WIDE, registerSheet, type SheetSpec } from "../gui/src/sheet";
 import { MAGICK } from "./alpha";
 
 const [specPath, modelPath] = process.argv.slice(2);
@@ -34,7 +35,7 @@ const view = registerSheet(model.positions, { ...spec, views: [front, ...spec.vi
 const fov = spec.depth?.fov ?? front.fov;
 const focal = spec.depth?.focal ?? (fov ? width / 2 / Math.tan((fov * Math.PI) / 360) : 0);
 const started = performance.now();
-const fit = await fitSheetPose(model.positions, model.indices, view, { width, height, data }, focal);
+const fit = await fitSheetPose(model.positions, model.indices, view, { width, height, data }, focal, front.name === "34" ? POSE_SWEEP_WIDE : undefined);
 const round = (v: number, d: number) => Number(v.toFixed(d));
 const { yaw, pitch, roll, scale, pixel } = fit.pose;
 spec.views[0] = {

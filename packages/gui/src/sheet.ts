@@ -131,6 +131,8 @@ const POSE_WORK = 512;
 /** Przegląd pozy wokół kamery z opisu: pitch i yaw w stopniach (krok, zasięg w obie strony), potem spadek z krokami malejącymi o połowę. */
 const POSE_PITCH = { step: 5, reach: 30 };
 const POSE_YAW = { step: 5, reach: 10 };
+/** Przegląd dla ujęcia bez znanej strony (3/4 z obrazu wejściowego Trellisa): yaw dookoła, pitch ±30° co 10°. */
+export const POSE_SWEEP_WIDE = { pitch: { step: 10, reach: 30 }, yaw: { step: 15, reach: 180 } };
 const POSE_ROUNDS = 4;
 /** Roll z osi głównej sylwetki tylko przy stosunku wartości własnych kowariancji maski ponad tyle (inaczej oś jest nieokreślona). */
 const POSE_ANISOTROPY = 1.2;
@@ -343,7 +345,8 @@ function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetVie
  * Przegląd pitch × yaw wokół kamery `view` w siatce POSE_COARSE, skala, piksel i roll z obwiedni i momentów sylwetki,
  * potem w siatce POSE_WORK spadek po yaw, pitch, roll, skali i pikselu z krokami malejącymi o połowę. Perspektywa
  * z ogniskowej `focal` (px obrazu, z Depth Pro), odległość kamery idzie za skalą. Obraz z generatora bywa ujęty z innej
- * kamery niż płótno (typewriter: z góry o 13°) i rejestracja z obwiedni rozjeżdża się wtedy w szerokości.
+ * kamery niż płótno (typewriter: z góry o 13°) i rejestracja z obwiedni rozjeżdża się wtedy w szerokości. `sweep`
+ * zmienia zasięg przeglądu (POSE_SWEEP_WIDE dla ujęcia 3/4).
  */
 export async function fitSheetPose(
   positions: Float32Array,
@@ -351,14 +354,15 @@ export async function fitSheetPose(
   view: SheetViewRecord,
   mask: { width: number; height: number; data: Uint8Array },
   focal: number,
+  sweep = { pitch: POSE_PITCH, yaw: POSE_YAW },
 ): Promise<{ view: SheetViewRecord; pose: SheetPose; iouBefore: number; iou: number }> {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
   const coarse = poseLevel(positions, indices, view, mask, focal, POSE_COARSE);
   const start = viewPose(view);
   let best = start;
   let bestIou = coarse.iouView(view);
-  for (let pitch = -POSE_PITCH.reach; pitch <= POSE_PITCH.reach; pitch += POSE_PITCH.step) {
-    for (let yaw = -POSE_YAW.reach; yaw <= POSE_YAW.reach; yaw += POSE_YAW.step) {
+  for (let pitch = -sweep.pitch.reach; pitch <= sweep.pitch.reach; pitch += sweep.pitch.step) {
+    for (let yaw = -sweep.yaw.reach; yaw <= sweep.yaw.reach; yaw += sweep.yaw.step) {
       const p = coarse.fitMoments({ ...start, yaw: start.yaw + yaw, pitch: start.pitch + pitch });
       const score = coarse.iou(p);
       if (score > bestIou) [best, bestIou] = [p, score];
