@@ -9,7 +9,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate";
+import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 
 const LIGHTING = `Even neutral studio lighting, plain light grey background.`;
 

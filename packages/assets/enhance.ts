@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { complete, extractJson } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/llama";
+import { complete, extractJson } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 
 const PE_PROMPT = join(homedir(), "Models/qwen-image-2.1/pe_prompt.txt");
 

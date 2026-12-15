@@ -12,7 +12,7 @@
 import { writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
-import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate";
+import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 
 const CAMERA: Record<string, string> = {
   back: "Rear view: the camera is rotated 180 degrees around the figure and looks at its back.",

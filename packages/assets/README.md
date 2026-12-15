@@ -2,6 +2,8 @@
 
 Postacie do shrinkwrapa: od opisu do modelu z rzutem frontu dla GUI. Wyniki w `out/<id>/` (poza repo), GUI podpina je jako zestaw `generated` (`bun run --cwd packages/gui models:link`).
 
+Obrazy, upscale, BiRefNet, Trellis i LLM (`describe.ts`, `enhance.ts`) robi serwer dyfuzora (`bun run serve` w `~/Projects/laboratorium/dyfuzor`, inny adres w `DYFUZOR_URL`) przez klienta `dyfuzor/src/client.ts`: zadania czekają w jego kolejce GPU, a załadowane tam modele (PolyStrata, llama-server) są przed nimi zwalniane. Skrypty Pythona (albedo, Depth Pro, RAFT) chodzą lokalnie.
+
 ```sh
 bun asset.ts --id agent_f                       # postać z CHARACTERS (prompts.ts), ujęcie z przodu
 bun asset.ts --id agent_f --trellis pixal3d     # ten sam wycinek przez Pixal3D (trellis.cpp 0.8), do porównań
@@ -13,7 +15,7 @@ bun test/tone.ts                                # barwa z tekstury na dysku o zn
 Łańcuch (`asset.ts`, krok z istniejącym plikiem jest pomijany):
 
 1. ujęcie qwen-image-2.1 (Q6), 768×1024, cfg 4.5, światło bez cieni (`RENDER_FRONT`), tło „Solid neutral gray”;
-2. upscale ESRGAN, potem tło wycina BiRefNet z trellis.cpp 0.8 (`--bg-only`). Zielony klucz przebarwiał ubrania, a „Transparent” przy 768×1024 daje alfę w łatach i białe tło, które zostawia jasną obwódkę;
+2. upscale ESRGAN, potem tło wycina BiRefNet z trellis.cpp 0.8 (zadanie `mesh` z `cutoutOnly`). Zielony klucz przebarwiał ubrania, a „Transparent” przy 768×1024 daje alfę w łatach i białe tło, które zostawia jasną obwódkę;
 3. kwadrat 1024 przycięty po alfie;
 4. Trellis (TRELLIS.2, trellis.cpp 0.8.1); Pixal3D wypadał gorzej;
 5. `albedo.py`: obraz bez światła (Marigold IID, `--albedo hunyuan` albo `none`; model w swojej siatce, do obrazu idzie gładki iloraz jasności; uv i GPU jak Depth Pro, diffusers przez `--with`, wagi w ~/Models/marigold i ~/Models/hunyuan3d-delight) → `front_up_albedo.png`;

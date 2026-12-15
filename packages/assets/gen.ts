@@ -1,8 +1,7 @@
 import path from "path";
 import fs from "node:fs"
 
-import { upscale } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/upscale"
-import { generate, type GenerateOptions } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate"
+import { generate, type GenerateOptions, mesh, upscale } from "/home/kr/Projects/laboratorium/dyfuzor/src/client"
 import { type IdeogramPrompt } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/ideogram.ts"
 
 const tiles = [
@@ -123,25 +122,10 @@ const make = async (filename: string, items: string[], model:boolean = true) => 
 }
 
 
+// Obraz bez alfy: tło wycina BiRefNet w zadaniu `mesh` dyfuzora.
 const makeModel = async (imagePath: string, modelPath:string)  => {
-    const argv = [
-        "/home/kr/Projects/laboratorium/trellis.cpp/result/bin/trellis-cli",
-        "-m",
-        "/home/kr/Models/trellis2/",
-        "--bg-removal",
-        "birefnet",
-        "--res",
-        "512",
-        "-s",
-        "6",
-        "-i",
-        imagePath, 
-        '-o',
-        modelPath
-    ]
-    console.log(argv.join(" "));
-    const proc = Bun.spawnSync(argv);
-    console.log(proc.stdout.toString());   
+    const result = await mesh({ image: imagePath, output: modelPath, res: 512, seed: 6 });
+    console.log(`${modelPath} ${result.totalSec}s`);
 }
 
 // var prompt = `

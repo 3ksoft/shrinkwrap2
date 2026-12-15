@@ -12,7 +12,7 @@
  */
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { complete } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/llama";
+import { complete } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 
 const SUBJECT = {
   subject: "main subject in one phrase",

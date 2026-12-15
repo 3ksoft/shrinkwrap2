@@ -13,7 +13,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { generate, type GenerateOptions } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate";
+import { generate, type GenerateOptions } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 
 // Prompt w blokach: światło, poza, styl, obiekt. Bez efektów i bez powtórzeń.
 // Kolejność i treść z ręcznego testu qwen-image-2.1, który dał A-pose przy 256×512.

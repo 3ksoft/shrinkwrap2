@@ -1,16 +1,18 @@
 #!/usr/bin/env bun
 /**
  * Jedna postać albo przedmiot przez cały łańcuch. Prompt w sekcjach (prompts.ts, AssetPrompt): styl slan, postać
- * (z tabeli CHARACTERS albo z opisu Qwen-VL, `--subject`) albo przedmiot (`--item`, tabela PROPS), rendering. Tło ujęcia
- * z przodu jest szare i wycina je BiRefNet z trellis.cpp 0.8 (`--bg-only`); ujęcie 3/4 i arkusz postaci mają zielone tło
+ * (z tabeli CHARACTERS albo z opisu Qwen-VL, `--subject`) albo przedmiot (`--item`, tabela PROPS), rendering. Obrazy,
+ * upscale, wycięcie tła i model robi serwer dyfuzora (`bun run serve` w dyfuzorze, `DYFUZOR_URL`) przez swoją kolejkę GPU.
+ * Tło ujęcia z przodu jest szare i wycina je BiRefNet (zadanie `mesh` z `cutoutOnly`); ujęcie 3/4 i arkusz postaci mają zielone tło
  * wycinane kluczem (alpha.ts). Przedmiot w 3/4 ma szare tło, nie ma arkusza i kończy się na modelu (krok 4).
  * 1. ujęcie 768×1024 bez kafli VAE (kafle robiły szew na postaci; od 2048 px z kaflami) → `<view>.png`, bez alfy → `<view>_raw.png`;
  *    `--enhance`: prompt przepisany przez enhancer qwen-image (`enhance.ts`, Qwen3.5-9B), brief zostaje w `<view>.json`;
  *    `--view front` (domyślnie, cfg 4.5) albo `34` (cfg 6); `--model qwen-image-2.1-turbo`: 8 kroków, cfg 1,
  * 2. upscale ESRGAN foolhardy Remacri (ujęcie od 2048 px bez upscale), potem BiRefNet albo ponowny klucz → `<view>_up.png`,
  * 3. kwadrat 1024×1024: przycięcie po alfie, margines, przezroczyste dopełnienie → `<view>_1024.png`,
- * 4. TRELLIS.2 z trellis.cpp 0.8, z gotową alfą (bez BiRefNet) → `<name>.glb`; `--trellis pixal3d`: Pixal3D (kamera
- *    rzutu z `--fov`) → `<name>_pixal3d.glb`, obrócony z jego układu (góra −Z, przód +Y) do glTF (Y w górę),
+ * 4. TRELLIS.2 (zadanie `mesh` dyfuzora, trellis.cpp 0.8), z gotową alfą (bez BiRefNet) → `<name>.glb`, log
+ *    → `trellis.log`; `--trellis pixal3d`: Pixal3D (kamera rzutu z `--fov`) → `<name>_pixal3d.glb`, obrócony przez
+ *    dyfuzora z jego układu (góra −Z, przód +Y) do glTF (Y w górę),
  * `--mode asset` (przedmiot, ujęcie 3/4): po modelu ujęcie z przodu zamiast arkusza: model w rzucie z przodu
  *    (`front-canvas.ts`, `--canvas model` z teksturą Trellisa albo `depth`) → `front_<canvas>.png`, edit
  *    qwen-image-2.1-turbo z nim jako płótnem i ujęciem 3/4 jako wyglądem (`FRONT_FROM_CANVAS`, bez opisu przedmiotu)
@@ -38,22 +40,17 @@
  *   bun asset.ts --item chapel --name chapel --image building.png --mode asset --project 34      # 3/4 → model, rzut z 3/4
  *   bun asset.ts --name patrolman2 --id patrolman --image ~/Pictures/Generated/obraz.png   # gotowe ujęcie, bez upscale
  */
-import { existsSync, mkdirSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { parseArgs } from "node:util";
-import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate";
-import { upscale } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/upscale";
+import { generate, mesh, upscale } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 import { chromaKey, dropSpecks, magick } from "./alpha";
-import { rotateGlb } from "./upright";
 import { readFileSync } from "node:fs";
 import { enhancePrompt } from "./enhance";
 import { type Canvas, frontCanvas } from "./front-canvas";
 import { type AssetPrompt, BARE_HEAD, CHARACTERS, EDIT, FRONT_FROM_CANVAS, PROP_RENDER, PROP_STYLE, PROPS, RENDER_34_CHROMA, RENDER_FRONT, RENDER_SHEET_CHROMA, renderPrompt, SLAN_STYLE } from "./prompts";
 
-/** trellis.cpp 0.8: wycięcie tła (BiRefNet, `--bg-only`), TRELLIS.2 i Pixal3D. */
-const TRELLIS = "/home/kr/Projects/laboratorium/trellis.cpp-0.8/result/bin/trellis-cli";
-const TRELLIS_MODELS = "/home/kr/Models/trellis2/";
 /** ESRGAN, który dał najlepszy model w Trellisie (up2 z porównania upscale). */
 const UPSCALER = "ESRGAN-4x-foolhardy_Remacri-F16.gguf";
 /** Środowisko uv z torch dla skryptów Pythona (`albedo.py`, jak `depth-pro.py` i `flow.py`). */
@@ -120,12 +117,10 @@ const ratio = (w: number, h: number) => {
   return RATIOS.reduce((best, r) => (miss(r) < miss(best) ? r : best));
 };
 
-/** Tło przez BiRefNet z trellis.cpp 0.8; wycinek jest kadrowany do kwadratu wokół postaci, dalej i tak liczy się sylwetka. */
-function cutout(image: string) {
-  const stem = image.replace(/\.png$/, "");
-  const proc = Bun.spawnSync([TRELLIS, "-m", TRELLIS_MODELS, "--birefnet", "--bg-only", "-i", image, "-o", `${stem}.glb`]);
-  if (proc.exitCode !== 0) throw new Error(`BiRefNet: kod ${proc.exitCode}: ${proc.stderr.toString()}`);
-  renameSync(`${stem}_cutout.png`, image);
+/** Tło przez BiRefNet (zadanie `mesh` dyfuzora z `cutoutOnly`); wycinek jest kadrowany do kwadratu wokół postaci, dalej
+ * i tak liczy się sylwetka. */
+async function cutout(image: string) {
+  await mesh({ image, cutoutOnly: true, output: image });
 }
 
 async function step(file: string, label: string, run: () => Promise<void> | void) {
@@ -176,7 +171,7 @@ await step(up, "upscale", async () => {
     dropSpecks(up);
     return;
   }
-  cutout(up);
+  await cutout(up);
 });
 
 const square = join(out, `${shot}_1024.png`);
@@ -191,17 +186,18 @@ if (values.trellis !== "trellis2" && values.trellis !== "pixal3d") throw new Err
 const pixal = values.trellis === "pixal3d";
 const modelName = pixal ? `${id}_pixal3d` : id;
 const model = join(out, `${modelName}.glb`);
-await step(model, pixal ? "Pixal3D" : "Trellis", () => {
-  // Obraz ma już alfę, więc Trellis (--bg-removal auto) ją zostawia i nie uruchamia BiRefNet. `-v`: czasy etapów
-  // (też remeshu, decymacji i UV) w logu.
-  const common = ["-v", "-m", TRELLIS_MODELS,"--res", values["trellis-res"]!, "-s", values["trellis-seed"]!, "-i", square, "-o", model];
-  const argv = pixal ? [TRELLIS, "--model", "pixal3d", "--fov", values.fov!, ...common] : [TRELLIS, ...common];
-  const proc = Bun.spawnSync(argv);
+await step(model, pixal ? "Pixal3D" : "Trellis", async () => {
+  // Obraz ma już alfę, więc Trellis (--bg-removal auto) ją zostawia i nie uruchamia BiRefNet. W logu czasy etapów (też
+  // remeshu, decymacji i UV). Model z Pixal3D dyfuzor obraca już do glTF (Y w górę).
+  const res = Number(values["trellis-res"]);
+  if (res !== 512 && res !== 1024 && res !== 1536) throw new Error("--trellis-res: 512, 1024, 1536");
   const log = join(out, pixal ? "pixal3d.log" : "trellis.log");
-  writeFileSync(log, proc.stdout.toString() + proc.stderr.toString());
-  if (proc.exitCode !== 0) throw new Error(`Trellis: kod ${proc.exitCode}, log w ${log}`);
-  // Pixal3D: (x, y, z) → (x, −z, y), czyli +90° wokół X.
-  if (pixal) rotateGlb(model, [Math.SQRT1_2, 0, 0, Math.SQRT1_2]);
+  let lines = "";
+  try {
+    await mesh({ model: values.trellis as "trellis2" | "pixal3d", image: square, output: model, res, seed: Number(values["trellis-seed"]), ...(pixal && { fov: Number(values.fov) }), onLog: (line) => { lines += line; } });
+  } finally {
+    writeFileSync(log, lines);
+  }
 });
 
 // Rzut na folię, albedo, głębia i wyrównanie zakładają kamerę z przodu; przedmiot w 3/4 bez `--mode asset` kończy się
@@ -228,7 +224,7 @@ if (assetMode && !project34) {
   });
   await step(frontUp, "upscale z przodu", async () => {
     await upscale({ input: join(out, "front_raw.png"), output: frontUp, model: UPSCALER });
-    cutout(frontUp);
+    await cutout(frontUp);
   });
 }
 

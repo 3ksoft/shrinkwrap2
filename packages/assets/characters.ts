@@ -12,7 +12,7 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/ai/generate";
+import { generate } from "/home/kr/Projects/laboratorium/dyfuzor/src/client";
 import { CHARACTERS, EDIT, LIGHTING, POSE, POSE_TURNED, SHEET, STYLE, THREE_QUARTER } from "./prompts";
 
 const { values } = parseArgs({
