@@ -131,10 +131,13 @@ type ParamsRecord = {
   pullOffset: number;
   pullEdge: number;
   carveDepth: number;
+  minFeature: number;
   cutNormal: [number, number, number];
   cutOffset: number;
   cutLid: number;
+  digLid: number;
   tunnelRadius: number;
+  faceBias: number;
 };
 
 export async function createEngine() {
@@ -200,10 +203,13 @@ export async function createEngine() {
     pullOffset: PULL_OFFSET,
     pullEdge: 0,
     carveDepth: CARVE_DEPTH,
+    minFeature: 0,
     cutNormal: [0, 0, 0],
     cutOffset: 0,
     cutLid: 0,
+    digLid: 0,
     tunnelRadius: 0,
+    faceBias: 0,
   };
   const writeParams = () => resources.params.write(params);
   writeParams();
@@ -217,6 +223,7 @@ export async function createEngine() {
   let wrap = true;
   /** Owijanie odwzorowaniem offsetu (`mapGoal`, `mapStep`) zamiast dynamiki (naciąg, ssanie). */
   let map = false;
+  let membrane = false;
   /** Flipy wzdłuż grani po owijaniu (`proposeCrease`), przed upraszczaniem. */
   let crease = false;
   /** Relaksacja styczna po dociągnięciu: wyrównuje trójkąty po powierzchni offsetu. */
@@ -241,6 +248,7 @@ export async function createEngine() {
   let lid = false;
   /** Zamykanie tuneli po zbudowaniu powietrza błotka: promień K w komórkach (przeloty węższe niż ok. 2K komórek), 0 wyłącza. */
   let tunnel = 0;
+  let minFeature = 0;
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
   const gridFor = (res: number) => {
     const h = (2 + 2 * SKIN) / (res - 8);
@@ -257,7 +265,13 @@ export async function createEngine() {
   };
   const setGrid = (res: number, plane: CutPlane | null) => {
     const { h, origin } = gridFor(res);
-    Object.assign(params, { origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h, cutNormal: plane?.normal ?? [0, 0, 0], cutOffset: plane?.offset ?? 0, cutLid: plane && lid && mudMode === "flood" ? 1 : 0, tunnelRadius: tunnel });
+    Object.assign(params, {
+      origin: [origin, origin, origin], h, res, skin: SKIN, ramp: 2 * h,
+      cutNormal: plane?.normal ?? [0, 0, 0], cutOffset: plane?.offset ?? 0,
+      cutLid: plane && lid && mudMode === "flood" ? 1 : 0,
+      digLid: plane && lid && mudMode === "views" ? 1 : 0,
+      tunnelRadius: tunnel,
+    });
     writeParams();
     return h;
   };
@@ -290,6 +304,7 @@ export async function createEngine() {
      */
     async analyzeTarget(): Promise<TargetAnalysis> {
       // Widoczność i symetria zależą tylko od celu: bez płaszczyzny odcięcia.
+      params.minFeature = 0;
       const h = setGrid(ANALYSIS_RES, null);
       const cells = Math.ceil(ANALYSIS_RES / CELL_GROUP);
       const grid = { workgroups: [cells, cells, cells] } as const;
@@ -329,6 +344,7 @@ export async function createEngine() {
      */
     async buildFoil(res: number, onStage?: (label: string) => void): Promise<FoilStats> {
       const plane = cutPlane(res);
+      params.minFeature = minFeature;
       const h = setGrid(res, plane);
       const cells = Math.ceil(res / CELL_GROUP);
       const lines = Math.ceil(res / LINE_GROUP);
@@ -499,6 +515,12 @@ export async function createEngine() {
         if (map) {
           await rounds("wrapping", MAP_ROUNDS, (pass) => {
             pass.run(programs.mapGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            if (membrane && mudMode === "views") {
+              const vertices = { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) };
+              pass.run(programs.foilNormals, vertices);
+              pass.run(programs.membraneGoal, vertices);
+              pass.run(programs.membraneLimit, vertices);
+            }
             pass.run(programs.mapStep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             pass.run(programs.chordFoil, { indirectBuffer: resources.triDispatch });
@@ -524,6 +546,12 @@ export async function createEngine() {
         });
       };
 
+      if (params.minFeature > 0) await stage("filtering small features", (pass) => {
+        const triangles = { workgroups: wideWorkgroups(params.targetTriCount) };
+        pass.run(programs.clearFeatureArea, grid);
+        pass.run(programs.splatFeatureArea, triangles);
+        pass.run(programs.filterFeatures, triangles);
+      });
       await stage("distance field", (pass) => {
         pass.run(programs.clearGrid, grid);
         pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
@@ -799,7 +827,7 @@ export async function createEngine() {
       mirror = value;
     },
 
-    /** Pokrywka na płaszczyźnie odcięcia od następnego `buildFoil`: flood nie wchodzi od strony odciętej. */
+    /** Blokada floodu albo kopania od strony odciętej od następnego `buildFoil`. */
     setLid(value: boolean): void {
       lid = value;
     },
@@ -807,6 +835,10 @@ export async function createEngine() {
     /** Zamykanie tuneli od następnego `buildFoil`: promień K w komórkach, 0 wyłącza. */
     setTunnel(radius: number): void {
       tunnel = Math.min(Math.max(0, Math.round(radius)), TUNNEL_MAX_RADIUS);
+    },
+
+    setMinFeature(radius: number): void {
+      minFeature = radius > 0 ? Math.min(8, Math.max(3, Math.round(radius))) : 0;
     },
 
     /** Płaszczyzna, którą zbuduje `buildFoil(res)`, do podglądu. */
@@ -850,6 +882,10 @@ export async function createEngine() {
     /** Owijanie odwzorowaniem offsetu zamiast dynamiki od następnego `buildFoil`. */
     setMap(value: boolean): void {
       map = value;
+    },
+
+    setMembrane(value: boolean): void {
+      membrane = value;
     },
 
     /** Flipy wzdłuż grani po owijaniu od następnego `buildFoil`. */
@@ -896,6 +932,12 @@ export async function createEngine() {
     /** Tolerancja płaskości scalania w h od następnego `buildFoil`. */
     setAdaptTolerance(value: number): void {
       params.adaptTolerance = value;
+      writeParams();
+    },
+
+    /** Bias na głowę/twarz (0 wył., 1 wł.): brak scalania kostek, ciaśniejsze QEM i podbicie widoczności. */
+    setFaceBias(value: number): void {
+      params.faceBias = value;
       writeParams();
     },
 

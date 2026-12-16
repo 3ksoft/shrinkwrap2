@@ -74,7 +74,7 @@ export async function buildMud(
   mesh: Mesh,
   res: number,
   skin: number,
-  { repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut, pullOffset = PULL_OFFSET, pullEdge = 0, tunnel = 0 }: { pullOffset?: number; pullEdge?: number; repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number; lid?: boolean }; tunnel?: number } = {},
+  { minFeature = 0, repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut, pullOffset = PULL_OFFSET, pullEdge = 0, tunnel = 0 }: { minFeature?: number; pullOffset?: number; pullEdge?: number; repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number; lid?: boolean }; tunnel?: number } = {},
 ): Promise<{ rounds: number; passes: number; repairs: number; h: number; origin: number }> {
   device.queue.writeBuffer(r.targetVerts.gpu, 0, new Float32Array(mesh.verts.flat()));
   device.queue.writeBuffer(r.targetTris.gpu, 0, new Uint32Array(mesh.tris.flat()));
@@ -103,14 +103,21 @@ export async function buildMud(
     pullOffset,
     pullEdge,
     carveDepth,
+    minFeature,
     cutNormal: cut?.normal ?? [0, 0, 0],
     cutOffset: cut?.offset ?? 0,
-    cutLid: cut?.lid ? 1 : 0,
+    cutLid: cut?.lid && mud === "flood" ? 1 : 0,
+    digLid: cut?.lid && mud === "views" ? 1 : 0,
     tunnelRadius: tunnel,
   });
 
   const cells = Math.ceil(res / CELL_GROUP);
   const lines = Math.ceil(res / LINE_GROUP);
+  if (minFeature > 0) await run(timing, [
+    ["clearFeatureArea", (pass) => pass.run(p.clearFeatureArea, { workgroups: [cells, cells, cells] })],
+    ["splatFeatureArea", (pass) => pass.run(p.splatFeatureArea, { workgroups: wideWorkgroups(mesh.tris.length) })],
+    ["filterFeatures", (pass) => pass.run(p.filterFeatures, { workgroups: wideWorkgroups(mesh.tris.length) })],
+  ]);
   await run(timing, [
     ["clearGrid", (pass) => pass.run(p.clearGrid, { workgroups: [cells, cells, cells] })],
     ["splatDistance", (pass) => pass.run(p.splatDistance, { workgroups: wideWorkgroups(mesh.tris.length) })],

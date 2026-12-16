@@ -2,6 +2,7 @@
   // kod liczy tę samą odległość co bit w bit, więc porównanie bitów jest dokładne. Remis: mniejsze id.
   let t = gid.y * nwg.x * 64u + gid.x;
   if (t >= params.targetTriCount) { return; }
+  if (params.minFeature != 0u && keepTri[t] == 0u) { return; }
   let tri = unpack_target_tri(targetTris[t]);
   let va = unpack_target_vertex(targetVerts[tri.a]);
   let vb = unpack_target_vertex(targetVerts[tri.b]);

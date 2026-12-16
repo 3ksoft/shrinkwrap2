@@ -36,4 +36,5 @@
   // Skala modelu: najlepiej widoczny punkt ma 1. Brak pomiaru (−1) i zakryte (0) bez zmian.
   let v = max(value.x, value.y);
   let top = bitcast<f32>(atomicLoad(&visStats.maxVisible));
-  targetVisibility[t] = select(v, v / top, v > 0.0 && top > 0.0);
+  let norm = select(v, v / top, v > 0.0 && top > 0.0);
+  targetVisibility[t] = faceVisibility(norm, center.y);

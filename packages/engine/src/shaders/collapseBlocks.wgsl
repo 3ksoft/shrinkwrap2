@@ -51,5 +51,7 @@
     if (solid(base + cornerOffset(k) * size) == center) { same = true; }
   }
   if (!same) { return; }
-  if (level > visibilityLevel(v) && blockDeviation(base, size) > visibleTolerance(v) * params.h) { return; }
+  let blockY = params.origin.y + (f32(base.y) + 0.5 * f32(size)) * params.h;
+  if (faceWeight(blockY) > 0.5) { return; }
+  if (level > visibilityLevel(v) && blockDeviation(base, size) > faceTolerance(v, blockY) * params.h) { return; }
   cellLevel[rep] |= 1u << level;

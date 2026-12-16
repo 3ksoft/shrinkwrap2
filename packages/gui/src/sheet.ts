@@ -54,7 +54,7 @@ export interface SheetViewRecord {
   distance: number;
 }
 
-export const SHEET_VIEWS = 3;
+export const SHEET_VIEWS = 4;
 export const DISABLED: SheetViewRecord = { right: [1, 0, 0], scale: 0, forward: [0, 0, -1], enabled: 0, pixel: [0, 0], plane: [0, 0], up: [0, 1, 0], depth: 0, distance: 0 };
 
 const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -166,21 +166,31 @@ function viewPose(view: SheetViewRecord): SheetPose {
 }
 
 /** Sylwetka celu w rzucie i maska obrazu w siatce pracy jednego poziomu (dłuższy bok `size` px). */
-function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetViewRecord, mask: { width: number; height: number; data: Uint8Array }, focal: number, size: number) {
-  const { width: w, height: h } = mask;
-  const k = size / Math.max(w, h);
-  const [gw, gh] = [Math.round(w * k), Math.round(h * k)];
+function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetViewRecord, mask: { width: number; height: number; data: Uint8Array; rect?: [number, number, number, number] }, focal: number, size: number) {
+  const { width: w, height: h, rect } = mask;
+  const pad = rect ? Math.round(0.15 * Math.max(rect[2], rect[3])) : 0;
+  const ox0 = rect ? Math.max(0, Math.floor(rect[0] - pad)) : 0;
+  const oy0 = rect ? Math.max(0, Math.floor(rect[1] - pad)) : 0;
+  const cw = rect ? Math.min(w, Math.ceil(rect[0] + rect[2] + pad)) - ox0 : w;
+  const ch = rect ? Math.min(h, Math.ceil(rect[1] + rect[3] + pad)) - oy0 : h;
+  const rx0 = rect ? Math.max(0, Math.floor(rect[0])) : 0;
+  const ry0 = rect ? Math.max(0, Math.floor(rect[1])) : 0;
+  const rx1 = rect ? Math.min(w, Math.ceil(rect[0] + rect[2])) : w;
+  const ry1 = rect ? Math.min(h, Math.ceil(rect[1] + rect[3])) : h;
+  const k = size / Math.max(cw, ch);
+  const [gw, gh] = [Math.round(cw * k), Math.round(ch * k)];
   const n = positions.length / 3;
   const cells = gw * gh;
   // Maska: udział pikseli obrazu z alfą ≥ 0.5 w pikselu pracy, rozmyty 3 × 3 (`blur`).
   const area = new Float32Array(cells);
   const count = new Float32Array(cells);
-  for (let y = 0; y < h; y++) {
-    const row = Math.min(gh - 1, Math.floor(y * k)) * gw;
-    for (let x = 0; x < w; x++) {
-      const q = row + Math.min(gw - 1, Math.floor(x * k));
+  for (let y = oy0; y < oy0 + ch; y++) {
+    const row = Math.min(gh - 1, Math.floor((y - oy0) * k)) * gw;
+    const inY = y >= ry0 && y < ry1;
+    for (let x = ox0; x < ox0 + cw; x++) {
+      const q = row + Math.min(gw - 1, Math.floor((x - ox0) * k));
       count[q]! += 1;
-      if (mask.data[y * w + x]! >= 128) area[q]! += 1;
+      if (inY && x >= rx0 && x < rx1 && mask.data[y * w + x]! >= 128) area[q]! += 1;
     }
   }
   for (let q = 0; q < cells; q++) area[q] = count[q]! > 0 ? area[q]! / count[q]! : 0;
@@ -202,12 +212,17 @@ function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetVie
 
   // Nawinięcie ścian z objętości ze znakiem: przy dodatniej (glTF, przeciwnie do wskazówek z zewnątrz) przednia ściana
   // ma w osiach obrazu (y w dół) ujemne pole. Sylwetkę zamkniętej siatki dają same przednie ściany.
+  // Dla bardzo gęstych surowych siatek PLY (> 500 tys. trójkątów, wierzchołki gęściej niż piksel siatki pracy) same
+  // wierzchołki + domknięcie o piksel dają tę samą sylwetkę bez rasteryzacji milionów mikrotrojkatów.
+  const dense = indices.length > 1_500_000;
   let volume = 0;
-  for (let t = 0; t < indices.length; t += 3) {
-    const [a, b, c] = [3 * indices[t]!, 3 * indices[t + 1]!, 3 * indices[t + 2]!];
-    volume += positions[a]! * (positions[b + 1]! * positions[c + 2]! - positions[b + 2]! * positions[c + 1]!)
-      - positions[a + 1]! * (positions[b]! * positions[c + 2]! - positions[b + 2]! * positions[c]!)
-      + positions[a + 2]! * (positions[b]! * positions[c + 1]! - positions[b + 1]! * positions[c]!);
+  if (!dense) {
+    for (let t = 0; t < indices.length; t += 3) {
+      const [a, b, c] = [3 * indices[t]!, 3 * indices[t + 1]!, 3 * indices[t + 2]!];
+      volume += positions[a]! * (positions[b + 1]! * positions[c + 2]! - positions[b + 2]! * positions[c + 1]!)
+        - positions[a + 1]! * (positions[b]! * positions[c + 2]! - positions[b + 2]! * positions[c]!)
+        + positions[a + 2]! * (positions[b]! * positions[c + 1]! - positions[b + 1]! * positions[c]!);
+    }
   }
   const back = volume >= 0 ? 1 : -1;
   const px = new Float32Array(n);
@@ -223,8 +238,8 @@ function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetVie
       const y = positions[3 * i + 1]!;
       const z = positions[3 * i + 2]!;
       const s = d > 0 ? (v.scale * d) / (d + x * f0 + y * f1 + z * f2) : v.scale;
-      px[i] = (ox + (x * r0 + y * r1 + z * r2 - pu) * s) * k;
-      py[i] = (oy - (x * u0 + y * u1 + z * u2 - pv) * s) * k;
+      px[i] = (ox - ox0 + (x * r0 + y * r1 + z * r2 - pu) * s) * k;
+      py[i] = (oy - oy0 - (x * u0 + y * u1 + z * u2 - pv) * s) * k;
     }
   };
   // Sylwetka: przednie trójkąty wierszami (środki pikseli), plus piksele wierzchołków i domknięcie o piksel na trójkąty mniejsze
@@ -242,7 +257,7 @@ function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetVie
       const y = Math.floor(py[i]!);
       if (x >= 0 && y >= 0 && x < gw && y < gh) silhouette[y * gw + x] = 1;
     }
-    for (let t = 0; t < indices.length; t += 3) {
+    if (!dense) for (let t = 0; t < indices.length; t += 3) {
       // Wierzchołki po y bez alokacji: a najwyżej, c najniżej.
       let a = indices[t]!;
       let b = indices[t + 1]!;
@@ -289,15 +304,15 @@ function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetVie
     return both / Math.max(any, 1e-9);
   };
   // Skala i piksel z obwiedni: środek obwiedni wierzchołków do środka obwiedni maski, skala z sumy boków.
-  const fitBox = (p: SheetPose) => {
+  const fitBox = (p: SheetPose, f = focal) => {
     let cur = p;
     for (let it = 0; it < 3; it++) {
-      project(poseView(view, cur, focal));
+      project(poseView(view, cur, f));
       let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
       for (let i = 0; i < n; i++) [x0, x1, y0, y1] = [Math.min(x0, px[i]!), Math.max(x1, px[i]!), Math.min(y0, py[i]!), Math.max(y1, py[i]!)];
-      const f = (mx1 - mx0 + my1 - my0) / (x1 - x0 + y1 - y0);
+      const s = (mx1 - mx0 + my1 - my0) / (x1 - x0 + y1 - y0);
       const [cx, cy] = [(x0 + x1) / 2, (y0 + y1) / 2];
-      cur = { ...cur, scale: cur.scale * f, pixel: [((mx0 + mx1) / 2 + (cur.pixel[0] * k - cx) * f) / k, ((my0 + my1) / 2 + (cur.pixel[1] * k - cy) * f) / k] };
+      cur = { ...cur, scale: cur.scale * s, pixel: [ox0 + ((mx0 + mx1) / 2 + ((cur.pixel[0] - ox0) * k - cx) * s) / k, oy0 + ((my0 + my1) / 2 + ((cur.pixel[1] - oy0) * k - cy) * s) / k] };
     }
     return cur;
   };
@@ -324,38 +339,39 @@ function poseLevel(positions: Float32Array, indices: Uint32Array, view: SheetVie
   // Po obwiedni dwie iteracje: skala z pola, środek ze środka masy, roll z osi głównej (dodatni roll obraca obraz
   // zgodnie z osiami obrazu), gdy sylwetka obrazu jest wyraźnie wydłużona. Sama obwiednia bez rollu dawała w przeglądzie
   // miarę skaczącą między sąsiednimi kątami (bryła testu z rollem 1.5°: yaw ze złym znakiem).
-  const fitMoments = (p: SheetPose) => {
-    let cur = fitBox(p);
+  const fitMoments = (p: SheetPose, f = focal) => {
+    let cur = fitBox(p, f);
     for (let it = 0; it < 2; it++) {
-      render(poseView(view, cur, focal));
+      render(poseView(view, cur, f));
       const m = moments(closed);
-      const f = Math.sqrt(target.a / m.a);
+      const s = Math.sqrt(target.a / m.a);
       const turn = target.anisotropy > POSE_ANISOTROPY ? ((((target.angle - m.angle + 90) % 180) + 180) % 180) - 90 : 0;
-      const [c, s] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180)];
-      const [dx, dy] = [(m.cx - cur.pixel[0] * k) * f, (m.cy - cur.pixel[1] * k) * f];
-      cur = { ...cur, roll: cur.roll + turn, scale: cur.scale * f, pixel: [(target.cx - (c * dx - s * dy)) / k, (target.cy - (s * dx + c * dy)) / k] };
+      const [c, sn] = [Math.cos((turn * Math.PI) / 180), Math.sin((turn * Math.PI) / 180)];
+      const [dx, dy] = [(m.cx - (cur.pixel[0] - ox0) * k) * s, (m.cy - (cur.pixel[1] - oy0) * k) * s];
+      cur = { ...cur, roll: cur.roll + turn, scale: cur.scale * s, pixel: [ox0 + (target.cx - (c * dx - sn * dy)) / k, oy0 + (target.cy - (sn * dx + c * dy)) / k] };
     }
     return cur;
   };
-  return { k, iou: (p: SheetPose) => iou(poseView(view, p, focal)), iouView: iou, fitMoments };
+  return { k, iou: (p: SheetPose, f = focal) => iou(poseView(view, p, f)), iouView: iou, fitBox, fitMoments };
 }
 
 /**
  * Poza rzutu dopasowana do sylwetki obrazu: najlepsze miękkie IoU sylwetki celu w rzucie i maski wycinka (alfa ≥ 0.5).
  * Przegląd pitch × yaw wokół kamery `view` w siatce POSE_COARSE, skala, piksel i roll z obwiedni i momentów sylwetki,
  * potem w siatce POSE_WORK spadek po yaw, pitch, roll, skali i pikselu z krokami malejącymi o połowę. Perspektywa
- * z ogniskowej `focal` (px obrazu, z Depth Pro), odległość kamery idzie za skalą. Obraz z generatora bywa ujęty z innej
- * kamery niż płótno (typewriter: z góry o 13°) i rejestracja z obwiedni rozjeżdża się wtedy w szerokości. `sweep`
- * zmienia zasięg przeglądu (POSE_SWEEP_WIDE dla ujęcia 3/4).
+ * z ogniskowej `focal` (px obrazu, z Depth Pro), odległość kamery idzie za skalą; przy `fitFov = true` spadek
+ * dobiera też odwrotność odległości kamery `1/distance` (0 ortograficznie) bez potrzeby głębi. `sweep` zmienia zasięg
+ * przeglądu (POSE_SWEEP_WIDE dla ujęcia z nieznanej strony).
  */
 export async function fitSheetPose(
   positions: Float32Array,
   indices: Uint32Array,
   view: SheetViewRecord,
-  mask: { width: number; height: number; data: Uint8Array },
+  mask: { width: number; height: number; data: Uint8Array; rect?: [number, number, number, number] },
   focal: number,
   sweep = { pitch: POSE_PITCH, yaw: POSE_YAW },
-): Promise<{ view: SheetViewRecord; pose: SheetPose; iouBefore: number; iou: number }> {
+  fitFov = false,
+): Promise<{ view: SheetViewRecord; pose: SheetPose; focal: number; iouBefore: number; iou: number }> {
   const pause = () => new Promise((resolve) => setTimeout(resolve, 0));
   const coarse = poseLevel(positions, indices, view, mask, focal, POSE_COARSE);
   const start = viewPose(view);
@@ -371,23 +387,45 @@ export async function fitSheetPose(
   }
   const fine = poseLevel(positions, indices, view, mask, focal, POSE_WORK);
   const iouBefore = fine.iouView(view);
-  bestIou = fine.iou(best);
-  const steps = [2, 2, 1, 0.02, 4 / fine.k, 4 / fine.k];
-  const moved = (p: SheetPose, d: number, delta: number): SheetPose =>
-    d === 0 ? { ...p, yaw: p.yaw + delta } : d === 1 ? { ...p, pitch: p.pitch + delta } : d === 2 ? { ...p, roll: p.roll + delta } : d === 3 ? { ...p, scale: p.scale * (1 + delta) } : d === 4 ? { ...p, pixel: [p.pixel[0] + delta, p.pixel[1]] } : { ...p, pixel: [p.pixel[0], p.pixel[1] + delta] };
+  let invDist = focal > 0 ? best.scale / focal : 0;
+  const curFocal = (p: SheetPose, id: number) => (fitFov ? (id > 1e-4 ? p.scale / id : 0) : focal);
+  bestIou = fine.iou(best, curFocal(best, invDist));
+  if (fitFov) {
+    const seed = best;
+    for (const id of [0, 0.08, 0.14, 0.22, 0.35]) {
+      const f = id > 0 ? seed.scale / id : 0;
+      const p = fine.fitMoments(seed, f);
+      const score = fine.iou(p, id > 0 ? p.scale / id : 0);
+      if (score > bestIou) [best, invDist, bestIou] = [p, id, score];
+    }
+  }
+  const steps = fitFov ? [2, 2, 1, 0.02, 4 / fine.k, 4 / fine.k, 0.04] : [2, 2, 1, 0.02, 4 / fine.k, 4 / fine.k];
+  const moved = (p: SheetPose, id: number, d: number, delta: number): [SheetPose, number] => {
+    if (d === 6) {
+      const next = Math.max(0, Math.min(0.65, id + delta));
+      return [fine.fitBox(p, next > 1e-4 ? p.scale / next : 0), next];
+    }
+    return d === 0 ? [{ ...p, yaw: p.yaw + delta }, id]
+      : d === 1 ? [{ ...p, pitch: p.pitch + delta }, id]
+      : d === 2 ? [{ ...p, roll: p.roll + delta }, id]
+      : d === 3 ? [{ ...p, scale: p.scale * (1 + delta) }, id]
+      : d === 4 ? [{ ...p, pixel: [p.pixel[0] + delta, p.pixel[1]] }, id]
+      : [{ ...p, pixel: [p.pixel[0], p.pixel[1] + delta] }, id];
+  };
   for (let round = 0; round < POSE_ROUNDS; round++) {
     let improved = true;
     while (improved) {
       improved = false;
       for (let d = 0; d < steps.length; d++) {
         for (const sign of [-1, 1]) {
-          const p = moved(best, d, (sign * steps[d]!) / 2 ** round);
-          const score = fine.iou(p);
-          if (score > bestIou) [best, bestIou, improved] = [p, score, true];
+          const [p, id] = moved(best, invDist, d, (sign * steps[d]!) / 2 ** round);
+          const score = fine.iou(p, curFocal(p, id));
+          if (score > bestIou) [best, invDist, bestIou, improved] = [p, id, score, true];
         }
       }
       await pause();
     }
   }
-  return { view: poseView(view, best, focal), pose: best, iouBefore, iou: bestIou };
+  const finalFocal = curFocal(best, invDist);
+  return { view: poseView(view, best, finalFocal), pose: best, focal: finalFocal, iouBefore, iou: bestIou };
 }

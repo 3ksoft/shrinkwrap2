@@ -17,9 +17,9 @@ const SOURCES = [
   // Kształty z testów silnika: `bun scripts/gen-shapes.ts`.
   { name: "proc", dir: resolve(import.meta.dir, "../generated/shapes") },
   // Modele z pełnego workflow w tym repo (qwen → Trellis): packages/assets/out.
-  // Tylko GLB: Trellis zapisuje obok PLY tej samej siatki sprzed decymacji, co podwajało menu.
+  // GLB i samodzielne PLY (bez pary .glb o tej samej nazwie, bo Trellis zapisuje oba przy eksporcie GLB).
   // `asset.ts` zapisuje każdą postać w podkatalogu out/<id>/, więc modele są też piętro niżej.
-  { name: "generated", dir: resolve(import.meta.dir, "../../assets/out"), formats: /\.glb$/, nested: true },
+  { name: "generated", dir: resolve(import.meta.dir, "../../assets/out"), nested: true, preferGlb: true },
   { name: "planes", dir: join(homedir(), "Projects/cloud-compute/assets/models") },
   { name: "bench", dir: join(homedir(), "Projects/sandblaster-3d/assets/models") },
   { name: "slan", dir: join(homedir(), "Projects/slan/assets/generated/flat/characters/models") },
@@ -51,7 +51,9 @@ for (const source of SOURCES) {
   const nested = "nested" in source && source.nested
     ? readdirSync(source.dir, { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) => readdirSync(join(source.dir, d.name)).map((file) => `${d.name}/${file}`))
     : [];
-  const files = [...readdirSync(source.dir), ...nested].filter((file) => (source.formats ?? /\.(glb|ply)$/).test(file)).sort();
+  const all = [...readdirSync(source.dir), ...nested].filter((file) => /\.(glb|ply)$/.test(file));
+  const glbs = new Set(all.filter((f) => f.endsWith(".glb")).map((f) => f.slice(0, -4)));
+  const files = all.filter((file) => !("preferGlb" in source && source.preferGlb && file.endsWith(".ply") && glbs.has(file.slice(0, -4)))).sort();
   for (const file of files) {
     entries.push({
       set: source.name,

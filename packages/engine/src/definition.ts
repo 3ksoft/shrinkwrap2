@@ -94,7 +94,8 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   });
   const dist = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.dist, count: cells });
   const air = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.air, count: cells });
-  const wideMask = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.wideMask, count: cells });
+  // Przed markWide bufor mieści maskę trójkątów do budowy pola i kubełków.
+  const wideMask = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.wideMask, count: Math.max(cells, LIMITS.MAX_TARGET_TRIS) });
   const airNext = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.airNext, count: cells });
   const partials = engine.buffer(engine.type("f32"), {
     label: BUFFER_LABELS.partials,
@@ -269,7 +270,23 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       size: cell,
       includes: ["grid"],
     }),
+    // Pole powierzchni zajmuje dist do clearGrid.
+    clearFeatureArea: program("clearFeatureArea", { params: uniform(params), featureArea: dist }, { size: cell, includes: ["grid"] }),
+    splatFeatureArea: program("splatFeatureArea", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      featureArea: dist,
+    }, { params: wideParams, includes: ["grid"] }),
+    filterFeatures: program("filterFeatures", {
+      params: uniform(params),
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      featureArea: dist,
+      keepTri: wideMask,
+    }, { params: wideParams, includes: ["grid"] }),
     splatDistance: program("splatDistance", {
+      keepTri: read(wideMask),
       params: uniform(params),
       targetVerts: read(targetVerts),
       targetTris: read(targetTris),
@@ -386,6 +403,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       nearDst: nearB,
     }, { size: cell, includes: ["grid", "jump"] }),
     splatNearest: program("splatNearest", {
+      keepTri: read(wideMask),
       params: uniform(params),
       targetVerts: read(targetVerts),
       targetTris: read(targetTris),
@@ -430,7 +448,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       visibility: read(visibility),
       visStats,
       targetVisibility,
-    }, { params: wideParams, includes: ["grid"] }),
+    }, { params: wideParams, includes: ["grid", "tolerance"] }),
     clearVisHistogram: program("clearVisHistogram", { visHistogram }),
     histogramVisibility: program("histogramVisibility", {
       params: uniform(params),
@@ -937,6 +955,25 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       wrapVerts,
       pullDir,
     }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear"] }),
+    membraneGoal: program("membraneGoal", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edges: read(edges),
+      wrapVerts: read(wrapVerts),
+      pullDir,
+    }, { params: wideParams }),
+    membraneLimit: program("membraneLimit", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      dist,
+      skin: read(skin),
+      wrapVerts: read(wrapVerts),
+      pullDir,
+    }, { params: wideParams, includes: ["grid"] }),
     mapStep: program("mapStep", {
       counts,
       verts,
@@ -1024,6 +1061,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       includes: ["targetBins"],
     }),
     countTargetBins: program("countTargetBins", {
+      keepTri: read(wideMask),
       params: uniform(params),
       targetVerts: read(targetVerts),
       targetTris: read(targetTris),
@@ -1035,12 +1073,12 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       includes: ["targetBins", "scan"],
     }),
     fillTargetBins: program("fillTargetBins", {
+      keepTri: read(wideMask),
       params: uniform(params),
       targetVerts: read(targetVerts),
       targetTris: read(targetTris),
       targetBinStart: read(targetBinStart),
       targetBinCount,
-      wrapPush,
       targetBinTris,
       contactStats,
     }, { params: wideParams, includes: ["targetBins", "targetRange"] }),

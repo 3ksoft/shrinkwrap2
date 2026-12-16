@@ -1,4 +1,5 @@
 const INF_BITS: u32 = 0x7f800000u;
+const FEATURE_AREA_SCALE: f32 = 65536.0;
 const NO_IDX: u32 = 0xffffffffu;
 // Najmniejszy skin w ułamku h: przy skin ≥ h/2 z dwóch sąsiednich komórek po dwóch stronach
 // powierzchni co najmniej jedna jest błotkiem, więc powietrze nie przecieka przez cienką ściankę.

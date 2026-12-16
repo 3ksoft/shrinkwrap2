@@ -33,42 +33,60 @@ const check = (ok: boolean, text: string) => {
   if (!ok) failed++;
 };
 
-async function run(label: string, truth: SheetPose, focal: number) {
-  // Obraz: sylwetka celu w pozie `truth`, w siatce SIZE².
-  const front = registerSheet(target.positions, { image: "", views: [{ name: "front", camera: [0, 0, 1], rect: [0, 0, SIZE, SIZE] }] })[0]!;
-  const view = poseView(front, truth, focal);
+async function run(label: string, truth: SheetPose, focal: number, options?: { fitFov?: boolean; offsetX?: number }) {
+  const ox = options?.offsetX ?? 0;
+  const W = ox > 0 ? SIZE * 2 : SIZE;
+  // Obraz: sylwetka celu w pozie `truth`, w siatce W × SIZE (przy offsetX > 0 obok drugiej sylwetki w arkuszu).
+  const front = registerSheet(target.positions, { image: "", views: [{ name: "front", camera: [0, 0, 1], rect: [ox, 0, SIZE, SIZE] }] })[0]!;
+  const placed: SheetPose = { ...truth, pixel: [truth.pixel[0] + ox, truth.pixel[1]] };
+  const view = poseView(front, placed, focal);
   const points = Array.from({ length: target.positions.length / 3 }, (_, i) => {
     const [x, y] = sheetPixel(view, target.positions[3 * i]!, target.positions[3 * i + 1]!, target.positions[3 * i + 2]!);
     return { x, y };
   });
-  const mask = new Uint8Array(SIZE * SIZE);
-  rasterize(points, target.indices, SIZE, SIZE, mask);
+  const mask = new Uint8Array(W * SIZE);
+  rasterize(points, target.indices, W, SIZE, mask);
   // Rejestracja z obwiedni sylwetki, jak `sheet-spec.ts` i `registerSheet` w GUI.
-  let [x0, x1, y0, y1] = [SIZE, 0, SIZE, 0];
-  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) if (mask[y * SIZE + x]) [x0, x1, y0, y1] = [Math.min(x0, x), Math.max(x1, x + 1), Math.min(y0, y), Math.max(y1, y + 1)];
-  const spec: SheetSpec = { image: "", views: [{ name: "front", camera: [0, 0, 1], rect: [x0, y0, x1 - x0, y1 - y0] }] };
+  let [x0, x1, y0, y1] = [W, 0, SIZE, 0];
+  for (let y = 0; y < SIZE; y++) for (let x = ox; x < ox + SIZE; x++) if (mask[y * W + x]) [x0, x1, y0, y1] = [Math.min(x0, x), Math.max(x1, x + 1), Math.min(y0, y), Math.max(y1, y + 1)];
+  // Przy arkuszu wielorzutowym druga sylwetka w lewej połowie nie może przeszkadzać dopasowaniu z `rect`.
+  if (ox > 0) for (let y = 150; y < 850; y++) for (let x = 150; x < 850; x++) mask[y * W + x] = 1;
+  const rect: [number, number, number, number] = [x0, y0, x1 - x0, y1 - y0];
+  const spec: SheetSpec = { image: "", views: [{ name: "front", camera: [0, 0, 1], rect }] };
   const start = registerSheet(target.positions, spec)[0]!;
-  const fit = await fitSheetPose(target.positions, target.indices, start, { width: SIZE, height: SIZE, data: mask.map((v) => v * 255) }, focal);
+  const fit = await fitSheetPose(
+    target.positions,
+    target.indices,
+    start,
+    { width: W, height: SIZE, data: mask.map((v) => v * 255), ...(ox > 0 ? { rect } : {}) },
+    options?.fitFov ? 0 : focal,
+    undefined,
+    Boolean(options?.fitFov),
+  );
   const { pose } = fit;
   // Poza zapisana w opisie rzutu (`assets/pose.ts`) daje przez `registerSheet` ten sam rzut co dopasowanie.
-  const stored = registerSheet(target.positions, { ...spec, views: [{ ...spec.views[0]!, pose: { ...pose, focal, iouBefore: fit.iouBefore, iou: fit.iou } }] })[0]!;
+  const stored = registerSheet(target.positions, { ...spec, views: [{ ...spec.views[0]!, pose: { ...pose, focal: fit.focal, iouBefore: fit.iouBefore, iou: fit.iou } }] })[0]!;
   const drift = Math.max(...Array.from({ length: target.positions.length / 3 }, (_, i) => {
     const [a, b] = [sheetPixel(stored, target.positions[3 * i]!, target.positions[3 * i + 1]!, target.positions[3 * i + 2]!), sheetPixel(fit.view, target.positions[3 * i]!, target.positions[3 * i + 1]!, target.positions[3 * i + 2]!)];
     return Math.hypot(a[0] - b[0], a[1] - b[1]);
   }));
   check(drift < 1e-6, `${label}: poza z opisu rzutu jak dopasowanie (różnica ${drift.toExponential(1)} px)`);
-  const angle = Math.max(Math.abs(pose.yaw - truth.yaw), Math.abs(pose.pitch - truth.pitch), Math.abs(pose.roll - truth.roll));
-  const pixel = Math.hypot(pose.pixel[0] - truth.pixel[0], pose.pixel[1] - truth.pixel[1]);
+  const angle = Math.max(Math.abs(pose.yaw - placed.yaw), Math.abs(pose.pitch - placed.pitch), Math.abs(pose.roll - placed.roll));
+  const pixel = Math.hypot(pose.pixel[0] - placed.pixel[0], pose.pixel[1] - placed.pixel[1]);
+  const fovOk = !options?.fitFov || (fit.focal > 0 && Math.abs(fit.focal / focal - 1) < 0.25);
   check(
-    angle <= POSE_ANGLE && pixel <= POSE_PIXEL && fit.iou >= 0.99,
-    `${label}: yaw ${pose.yaw.toFixed(2)} pitch ${pose.pitch.toFixed(2)} roll ${pose.roll.toFixed(2)} (oczekiwane ${truth.yaw} ${truth.pitch} ${truth.roll}), piksel o ${pixel.toFixed(2)} px, skala ${(pose.scale / truth.scale).toFixed(4)}, IoU ${(100 * fit.iouBefore).toFixed(1)} → ${(100 * fit.iou).toFixed(2)} %`,
+    angle <= POSE_ANGLE && pixel <= POSE_PIXEL && fit.iou >= 0.99 && fovOk,
+    `${label}: yaw ${pose.yaw.toFixed(2)} pitch ${pose.pitch.toFixed(2)} roll ${pose.roll.toFixed(2)} (oczekiwane ${placed.yaw} ${placed.pitch} ${placed.roll}), piksel o ${pixel.toFixed(2)} px, skala ${(pose.scale / placed.scale).toFixed(4)}${options?.fitFov ? `, focal ${fit.focal.toFixed(0)} (oczekiwane ${focal.toFixed(0)})` : ""}, IoU ${(100 * fit.iouBefore).toFixed(1)} → ${(100 * fit.iou).toFixed(2)} %`,
   );
 }
 
 const scale = 380;
 const center: [number, number] = [SIZE / 2 + 7, SIZE / 2 - 11];
+const focal20 = SIZE / 2 / Math.tan((10 * Math.PI) / 180);
 await run("ortograficznie, z góry", { yaw: -4, pitch: 13, roll: 1.5, scale, pixel: center }, 0);
-await run("perspektywa 20°, z góry", { yaw: 3, pitch: 13, roll: -1, scale, pixel: center }, SIZE / 2 / Math.tan((10 * Math.PI) / 180));
+await run("perspektywa 20°, z góry", { yaw: 3, pitch: 13, roll: -1, scale, pixel: center }, focal20);
+await run("perspektywa 20° bez depth (fitFov)", { yaw: 3, pitch: 13, roll: -1, scale, pixel: center }, focal20, { fitFov: true });
+await run("arkusz wielorzutowy (rect z sąsiadem)", { yaw: -4, pitch: 13, roll: 1.5, scale, pixel: center }, 0, { offsetX: SIZE });
 await run("kontrola: z przodu", { yaw: 0, pitch: 0, roll: 0, scale, pixel: center }, 0);
 console.log(failed ? `${failed} przypadków nie przeszło` : "wszystko przeszło");
 process.exit(failed ? 1 : 0);

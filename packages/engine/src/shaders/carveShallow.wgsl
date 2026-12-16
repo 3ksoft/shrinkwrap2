@@ -11,6 +11,9 @@
     entry = entry || (dir[a] > 1e-6 && start[a] == 0) || (dir[a] < -1e-6 && start[a] == last);
   }
   if (!entry) { return; }
+  // Promień wchodzący do kratki po odciętej stronie może dotrzeć do zachowanej
+  // części tylko przez pokrywkę. Ukośne wejście z zachowanego boku nadal kopie.
+  if (params.digLid != 0u && cutCell(gid)) { return; }
   let step = vec3<i32>(sign(dir));
   let inv = 1.0 / max(abs(dir), vec3f(1e-9));
   // Pierwszy przebieg: ostatnie powietrze na wylot przed celem i krok, na którym linia staje przy celu.

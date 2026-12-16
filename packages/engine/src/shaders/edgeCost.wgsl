@@ -44,7 +44,7 @@
     let t = atomicLoad(&nearTri[cellIndex(vec3<u32>(cell))]);
     if (t != NO_IDX) { v = targetVisibility[t]; }
   }
-  let tolerance = visibleTolerance(v) * params.h;
+  let tolerance = faceTolerance(v, m.y) * params.h;
   let limit = tolerance * tolerance;
   if (max(cost, 0.0) > limit) { return; }
   edgeTarget[k] = vec4f(m, max(cost, 0.0) / limit);

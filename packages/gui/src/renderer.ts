@@ -182,13 +182,27 @@ fn targetPoint(p: vec3f) -> vec4f {
 }
 `;
 
-/** Tekstura celu w najbliższym punkcie celu (`targetHit`), w rzucie punktu na trójkąt; alfa 0 bez trójkąta. */
+// Jeden bufor na dwa rozłączne formaty. W szczególności nie dokładamy
+// dziewiątego storage do shaderów dopasowania koloru i szwu.
+const TARGET_ATTRIBUTE = /* wgsl */ `
+fn targetUv(id: u32) -> vec2f {
+    return bitcast<vec2f>(vec2u(targetData[2u * id], targetData[2u * id + 1u]));
+}
+fn targetRgb(id: u32) -> vec3f {
+    return unpack4x8unorm(targetData[id]).rgb;
+}`;
+
+/** Kolor w najbliższym punkcie celu; alfa 0 bez trójkąta. */
 const TARGET_TEXEL = /* wgsl */ `
+${TARGET_ATTRIBUTE}
 fn targetTexel(p: vec3f) -> vec4f {
     var ids = vec3u(0u);
     var bary = vec3f(0.0);
     if (targetHit(p, &ids, &bary).w == 0.0) { return vec4f(0.0); }
-    let uv = bary.x * targetUvs[ids.x] + bary.y * targetUvs[ids.y] + bary.z * targetUvs[ids.z];
+    if (camera.appearance == ${COLOR.vertex}u) {
+        return vec4f(bary.x * targetRgb(ids.x) + bary.y * targetRgb(ids.y) + bary.z * targetRgb(ids.z), 1.0);
+    }
+    let uv = bary.x * targetUv(ids.x) + bary.y * targetUv(ids.y) + bary.z * targetUv(ids.z);
     return vec4f(textureSampleLevel(baseColor, baseSampler, uv, 0.0).rgb, 1.0);
 }`;
 
@@ -196,14 +210,14 @@ fn targetTexel(p: vec3f) -> vec4f {
  * Tekstura celu pod folią z kamer wzdłuż osi (\`targetProjected\`). Najbliższy punkt celu (\`targetTexel\`) na wypukłościach
  * pod folią (paski i kieszenie plecaka) ściągał wiele punktów folii na grzbiet, a wklęsłości pomijał, więc detal tekstury
  * się rozmazywał. Sześć kamer ortograficznych wzdłuż ±z, ±x, ±y na [−SHEET_EXTENT, SHEET_EXTENT]³ rysuje cel do map
- * głębokości i UV tekstury (TARGET_VIEW_SIZE², \`targetViewDepth\`, \`targetViewUv\`) przy wgraniu tekstury. Piksel folii
- * bierze UV z kamer zwróconych do jego normalnej (|cos| od TARGET_VIEW_FACING, waga cos⁴), w których nie leży za widoczną
- * powierzchnią dalej niż TARGET_VIEW_BEHIND · h; bez takiej kamery najbliższy punkt.
+ * głębokości i koloru przy wgraniu modelu. Rzut może sięgać w głąb fałdy pod folią, ale ma ograniczony
+ * zasięg po obu stronach. Po odrzuceniu wszystkich rzutów kolor daje lokalny trójkąt celu.
  */
 const TARGET_VIEW_SIZE = 1536;
 const TARGET_VIEWS = 6;
 const TARGET_VIEW_FACING = 0.2;
 const TARGET_VIEW_BEHIND = 2;
+const TARGET_VIEW_AHEAD = 4;
 
 const TARGET_VIEW_AXES = /* wgsl */ `
 /** Kamera v: kolumny prawo, góra, kierunek patrzenia (przód, tył, boki, z góry, z dołu). */
@@ -232,10 +246,12 @@ fn targetProjected(world: vec3f, normal: vec3f) -> vec4f {
         if (any(q.xy < vec2f(0.0)) || any(q.xy >= vec2f(1.0))) { continue; }
         let pixel = min(vec2i(q.xy * vec2f(size)), size - vec2i(1));
         let seen = textureLoad(targetViewDepth, pixel, i32(v), 0);
-        if (seen >= 1.0 || q.z > seen + ${TARGET_VIEW_BEHIND} * params.h / ${2 * SHEET_EXTENT}) { continue; }
-        let uv = textureLoad(targetViewUv, pixel, i32(v), 0).xy;
+        if (seen >= 1.0) { continue; }
+        let dz = (q.z - seen) * ${2 * SHEET_EXTENT} / params.h;
+        if (dz > ${TARGET_VIEW_BEHIND} || dz < -${TARGET_VIEW_AHEAD}) { continue; }
+        let rgb = textureLoad(targetViewUv, pixel, i32(v), 0).rgb;
         let w = c * c * c * c;
-        sum += w * textureSampleLevel(baseColor, baseSampler, uv, 0.0).rgb;
+        sum += w * rgb;
         weight += w;
     }
     if (weight == 0.0) { return targetTexel(world); }
@@ -249,7 +265,10 @@ let id = select(select(tri.c, tri.b, k == 1u), tri.a, k == 0u);
 let v = unpack_target_vertex(targetVerts[id]);
 let q = targetViewPoint(instanceIndex, vec3f(v.x, v.y, v.z));
 out.position = vec4f(2.0 * q.x - 1.0, 1.0 - 2.0 * q.y, q.z, 1.0);
-out.uv = targetUvs[id];`;
+out.color = vec3f(0.0);
+out.uv = vec2f(0.0);
+if (camera.appearance == ${COLOR.vertex}u) { out.color = targetRgb(id); }
+if (camera.appearance == ${COLOR.texture}u) { out.uv = targetUv(id); }`;
 
 /**
  * Piksel rzutu k w punkcie folii: kolor i krycie, 0 gdy rzut jest wyłączony albo punkt leży za powierzchnią celu, którą
@@ -570,26 +589,27 @@ sheetTriAccept[4u * gid.x] = accept;`;
  * kolejne trójkąty; decyzja jednego trójkąta szła zębami (dolny brzeg daszka czapki).
  */
 const SHEET_VERT_ONE = 65536;
+const SHEET_VERT_STRIDE = SHEET_VIEWS + 1;
 const SHEET_VERT_CLEAR = /* wgsl */ `
 if (gid.x >= atomicLoad(&counts.vertCount)) { return; }
-for (var i = 0u; i < 4u; i++) { atomicStore(&sheetVertAccept[4u * gid.x + i], 0u); }`;
+for (var i = 0u; i < ${SHEET_VERT_STRIDE}u; i++) { atomicStore(&sheetVertAccept[${SHEET_VERT_STRIDE}u * gid.x + i], 0u); }`;
 const SHEET_VERT_ACCEPT = /* wgsl */ `
 if (gid.x >= atomicLoad(&counts.triCount)) { return; }
 let t = tris[gid.x];
 let accept = clamp(sheetTriAccept[4u * gid.x], vec4f(0.0), vec4f(1.0));
 for (var c = 0u; c < 3u; c++) {
     let v = select(select(t.c, t.b, c == 1u), t.a, c == 0u);
-    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) { atomicAdd(&sheetVertAccept[4u * v + k], u32(round(accept[k] * ${SHEET_VERT_ONE}.0))); }
-    atomicAdd(&sheetVertAccept[4u * v + 3u], 1u);
+    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) { atomicAdd(&sheetVertAccept[${SHEET_VERT_STRIDE}u * v + k], u32(round(accept[k] * ${SHEET_VERT_ONE}.0))); }
+    atomicAdd(&sheetVertAccept[${SHEET_VERT_STRIDE}u * v + ${SHEET_VIEWS}u], 1u);
 }`;
 const SHEET_CORNERS = /* wgsl */ `
 if (gid.x >= atomicLoad(&counts.triCount)) { return; }
 let t = tris[gid.x];
 for (var c = 0u; c < 3u; c++) {
     let v = select(select(t.c, t.b, c == 1u), t.a, c == 0u);
-    let n = max(f32(atomicLoad(&sheetVertAccept[4u * v + 3u])), 1.0);
+    let n = max(f32(atomicLoad(&sheetVertAccept[${SHEET_VERT_STRIDE}u * v + ${SHEET_VIEWS}u])), 1.0);
     var corner = vec4f(1.0);
-    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) { corner[k] = f32(atomicLoad(&sheetVertAccept[4u * v + k])) / ${SHEET_VERT_ONE}.0 / n; }
+    for (var k = 0u; k < ${SHEET_VIEWS}u; k++) { corner[k] = f32(atomicLoad(&sheetVertAccept[${SHEET_VERT_STRIDE}u * v + k])) / ${SHEET_VERT_ONE}.0 / n; }
     sheetTriAccept[4u * gid.x + 1u + c] = corner;
 }`;
 
@@ -943,14 +963,14 @@ if (camera.foilSource == ${FOIL.sheet}u) {
     let texel = targetProjected(world, normal);
     // Tekstura celu w barwach rzutu: dopasowanie na całą teksturę i różnica przy brzegu rzutu (szew).
     let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb + seamOffset(world), vec3f(0.0), vec3f(1.0));
-    let surface = select(vec3f(0.72, 0.74, 0.78), fitted, camera.appearance == ${COLOR.texture}u && texel.a > 0.0);
+    let surface = select(vec3f(0.72, 0.74, 0.78), fitted, camera.appearance != ${COLOR.gray}u && texel.a > 0.0);
     base = mix(surface, sum / max(weight, 1e-6), select(0.0, cover, weight > 0.0));
     alpha = 1.0;
 }
 if (camera.foilSource == ${FOIL.model}u) {
-    // Sama tekstura celu w najbliższym punkcie, bez arkusza i bez dopasowania barw.
+    // Kolor celu bez arkusza i bez dopasowania barw.
     let texel = targetProjected(world, normal);
-    base = select(vec3f(0.72, 0.74, 0.78), texel.rgb, camera.appearance == ${COLOR.texture}u && texel.a > 0.0);
+    base = select(vec3f(0.72, 0.74, 0.78), texel.rgb, camera.appearance != ${COLOR.gray}u && texel.a > 0.0);
     alpha = 1.0;
 }
 if (camera.foilSource == ${FOIL.depth}u) {
@@ -1043,8 +1063,10 @@ out.position = viewProj * vec4f(world, 1.0);
 out.bary = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
 out.world = world;
 out.ids = ids + vec3u(1u);
-out.color = select(vec3f(0.72, 0.74, 0.78), unpack4x8unorm(targetColors[ids[k]]).rgb, camera.colorSource == ${COLOR.vertex}u);
-out.uv = select(vec2f(0.0), targetUvs[ids[k]], camera.colorSource == ${COLOR.texture}u);
+out.color = vec3f(0.72, 0.74, 0.78);
+out.uv = vec2f(0.0);
+if (camera.colorSource == ${COLOR.vertex}u) { out.color = targetRgb(ids[k]); }
+if (camera.colorSource == ${COLOR.texture}u) { out.uv = targetUv(ids[k]); }
 // Widoczność z zewnątrz w heat (zakryte niebiesko, widoczne czerwono), poniżej progu przygaszona.
 if (camera.colorSource == ${COLOR.visibility}u) {
     out.color = visibilityColor(targetVisibility[t], params.visibilityThreshold, ${VIS_HIST_MAX});
@@ -1252,8 +1274,7 @@ export class Renderer {
     },
     private readonly camera: ReturnType<Sandblaster<typeof $.t>["buffer"]>,
     private readonly surface: {
-      colors: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
-      uvs: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
+      data: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       texture: ReturnType<Sandblaster<typeof $.t>["texture"]>;
       views: { program: ReturnType<Sandblaster<typeof $.t>["render"]>; depth: ReturnType<Sandblaster<typeof $.t>["texture"]>; uv: ReturnType<Sandblaster<typeof $.t>["texture"]> };
     },
@@ -1306,7 +1327,7 @@ export class Renderer {
       buffer: resources.nearTri.gpu,
     });
     const camera = engine.buffer(engine.type("RenderCamera"), { label: "camera" });
-    const targetColors = engine.buffer(engine.type("u32"), { label: "targetColors", count: LIMITS.MAX_TARGET_VERTS });
+    const targetData = engine.buffer(engine.type("u32"), { label: "targetData", count: 2 * LIMITS.MAX_TARGET_VERTS });
     const targetVisibility = engine.buffer(engine.type("f32"), {
       label: "targetVisibility",
       count: resources.targetVisibility.compiledInfo.count,
@@ -1317,7 +1338,6 @@ export class Renderer {
       count: resources.targetGap.compiledInfo.count,
       buffer: resources.targetGap.gpu,
     });
-    const targetUvs = engine.buffer(engine.type("vec2f"), { label: "targetUvs", count: LIMITS.MAX_TARGET_VERTS });
     const baseColor = engine.texture({
       label: "baseColor",
       size: [1, 1],
@@ -1381,20 +1401,28 @@ export class Renderer {
     const targetViewUv = engine.texture({
       label: "targetViewUv",
       size: [TARGET_VIEW_SIZE, TARGET_VIEW_SIZE, TARGET_VIEWS],
-      format: "rg32float",
+      format: "rgba8unorm",
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    const targetViewVaryings = engine.type({ position: "builtin_position", uv: "location4_vec2f" });
+    const targetViewVaryings = engine.type({ position: "builtin_position", color: "location3_vec3f", uv: "location4_vec2f" });
     const targetViewProgram = engine.render({
       label: "targetViews",
-      includes: [TARGET_VIEW_AXES],
+      includes: [TARGET_VIEW_AXES, TARGET_ATTRIBUTE],
       resources: {
+        camera: { resource: camera, buffer: { type: "uniform" } },
         targetVerts: { resource: targetVerts, buffer: { type: "read-only-storage" } },
         targetTris: { resource: targetTris, buffer: { type: "read-only-storage" } },
-        targetUvs: { resource: targetUvs, buffer: { type: "read-only-storage" } },
+        targetData: { resource: targetData, buffer: { type: "read-only-storage" } },
+        baseColor,
+        baseSampler,
       },
       vertex: { params: engine.type({ vertexIndex: "vertex_index", instanceIndex: "instance_index" }), returns: targetViewVaryings, code: TARGET_VIEW_VERTEX },
-      fragment: { params: targetViewVaryings, returns: engine.type({ color: "location0_vec4f" }), code: "out.color = vec4f(uv, 0.0, 1.0);", targets: [{ format: "rg32float" }] },
+      fragment: {
+        params: targetViewVaryings,
+        returns: engine.type({ color: "location0_vec4f" }),
+        code: `let texel = textureSample(baseColor, baseSampler, uv).rgb;\nout.color = vec4f(select(color, texel, camera.appearance == ${COLOR.texture}u), 1.0);`,
+        targets: [{ format: "rgba8unorm" }],
+      },
       primitive: { topology: "triangle-list" },
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
     });
@@ -1405,11 +1433,11 @@ export class Renderer {
       nearTri: { resource: nearTri, buffer: { type: "read-only-storage" } },
       targetVerts: { resource: targetVerts, buffer: { type: "read-only-storage" } },
       targetTris: { resource: targetTris, buffer: { type: "read-only-storage" } },
-      targetUvs: { resource: targetUvs, buffer: { type: "read-only-storage" } },
+      targetData: { resource: targetData, buffer: { type: "read-only-storage" } },
       baseColor,
       baseSampler,
       targetViewDepth: { resource: targetViewDepth, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
-      targetViewUv: { resource: targetViewUv, texture: { sampleType: "unfilterable-float", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
+      targetViewUv: { resource: targetViewUv, texture: { sampleType: "float", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
     } as const;
     const sheetFit = engine.buffer(engine.type("SheetFit"), { label: "sheetFit", readback: true });
     // Proste głębi obrazu na kafel: (a, b, rozrzut, w), w = 1 dopasowany, > 1 wypełniony od sąsiadów, 0 pusty.
@@ -1445,7 +1473,7 @@ export class Renderer {
       compute: { entryPoint: "sheetTriAcceptPass", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: 64, code: SHEET_TRI_ACCEPT },
     });
     // Zgoda w wierzchołkach i narożnikach trójkątów (`SHEET_VERT_ACCEPT`, `SHEET_CORNERS`).
-    const sheetVertAccept = engine.buffer(engine.type("au32"), { label: "sheetVertAccept", count: 4 * resources.verts.compiledInfo.count });
+    const sheetVertAccept = engine.buffer(engine.type("au32"), { label: "sheetVertAccept", count: SHEET_VERT_STRIDE * resources.verts.compiledInfo.count });
     const vertClear = engine.compute({
       label: "sheetVertClear",
       resources: { counts, sheetVertAccept },
@@ -1465,6 +1493,7 @@ export class Renderer {
       label: "sheetFitSample",
       includes: [TARGET_POINT, TARGET_TEXEL, TARGET_VIEW_AXES, TARGET_PROJECTED, SHEET_SAMPLE],
       resources: {
+        camera: { resource: camera, buffer: { type: "uniform" } },
         counts,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
@@ -1485,6 +1514,7 @@ export class Renderer {
       label: "seamSample",
       includes: [TARGET_POINT, TARGET_TEXEL, TARGET_VIEW_AXES, TARGET_PROJECTED, SHEET_SAMPLE, SEAM_CELL],
       resources: {
+        camera: { resource: camera, buffer: { type: "uniform" } },
         counts,
         verts: { resource: verts, buffer: { type: "read-only-storage" } },
         tris: { resource: tris, buffer: { type: "read-only-storage" } },
@@ -1553,14 +1583,13 @@ export class Renderer {
     });
     const program = engine.render({
       label: "target",
-      includes: [PALETTE_WGSL, HIGHLIGHT],
+      includes: [PALETTE_WGSL, HIGHLIGHT, TARGET_ATTRIBUTE],
       resources: {
         targetVerts: { resource: targetVerts, buffer: { type: "read-only-storage" } },
         targetTris: { resource: targetTris, buffer: { type: "read-only-storage" } },
         params: { resource: params, buffer: { type: "uniform" } },
         camera: { resource: camera, buffer: { type: "uniform" } },
-        targetColors: { resource: targetColors, buffer: { type: "read-only-storage" } },
-        targetUvs: { resource: targetUvs, buffer: { type: "read-only-storage" } },
+        targetData: { resource: targetData, buffer: { type: "read-only-storage" } },
         targetVisibility: { resource: targetVisibility, buffer: { type: "read-only-storage" } },
         targetGap: { resource: targetGap, buffer: { type: "read-only-storage" } },
         baseColor,
@@ -1723,7 +1752,7 @@ export class Renderer {
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
     const baking = { program: bake, verts: bakeVerts, indices: bakeIndices };
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { colors: targetColors, uvs: targetUvs, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking, previewProgram);
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { data: targetData, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking, previewProgram);
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -1842,7 +1871,7 @@ export class Renderer {
     }
     this.device.queue.writeBuffer(this.baking.verts.gpu, 0, verts);
     this.device.queue.writeBuffer(this.baking.indices.gpu, 0, mesh.indices);
-    const source = this.sheetLoaded ? FOIL.sheet : this.colorSource === COLOR.texture ? FOIL.model : FOIL.solid;
+    const source = this.sheetLoaded ? FOIL.sheet : this.colorSource !== COLOR.gray ? FOIL.model : FOIL.solid;
     this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil, previewNormal: [0, 0, 0], previewOffset: 0 });
     const { width, height } = mesh;
     const target = this.device.createTexture({ size: [width, height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
@@ -1876,7 +1905,7 @@ export class Renderer {
   /** Tekstura, gdy model ma UV i obraz; inaczej kolory wierzchołków; inaczej szarość. */
   setAppearance({ colors, uvs, image }: Appearance): void {
     if (uvs && image) {
-      this.device.queue.writeBuffer(this.surface.uvs.gpu, 0, uvs);
+      this.device.queue.writeBuffer(this.surface.data.gpu, 0, uvs);
       const { texture } = this.surface;
       if (texture.gpu.width !== image.width || texture.gpu.height !== image.height) {
         texture.resize([image.width, image.height]);
@@ -1890,8 +1919,14 @@ export class Renderer {
       this.colorSource = COLOR.texture;
       this.targetViewsDirty = true;
     } else if (colors) {
-      this.device.queue.writeBuffer(this.surface.colors.gpu, 0, colors);
+      const { texture } = this.surface;
+      if (texture.gpu.width !== 1 || texture.gpu.height !== 1) {
+        texture.resize([1, 1]);
+        this.engine.rebindResources();
+      }
+      this.device.queue.writeBuffer(this.surface.data.gpu, 0, colors);
       this.colorSource = COLOR.vertex;
+      this.targetViewsDirty = true;
     } else {
       this.colorSource = COLOR.gray;
     }

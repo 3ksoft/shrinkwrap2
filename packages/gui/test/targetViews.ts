@@ -134,4 +134,4 @@ for (const res of [96, 128]) {
   const share = red / Math.max(1, red + blue);
   check(Math.abs(share - expected) < 0.05, `res ${res}: udział czerwieni z tyłu ${share.toFixed(3)} (oczekiwany ${expected.toFixed(3)}, ${red + blue} px)`);
 }
-if (failed) process.exit(1);
+process.exit(failed ? 1 : 0);

@@ -55,10 +55,13 @@ export const $ = scope({
     pullOffset: "f32",
     pullEdge: "f32",
     carveDepth: "f32",
+    minFeature: "u32",
     cutNormal: "vec3f",
     cutOffset: "f32",
     cutLid: "u32",
     tunnelRadius: "u32",
+    faceBias: "f32",
+    digLid: "u32",
   },
 
   Counts: {
@@ -238,8 +241,8 @@ export const $ = scope({
   SheetFit: {
     scale: "vec3f",
     offset: "vec3f",
-    depthSpread: "vec3f",
-    depthSlope: "vec3f",
+    depthSpread: "vec4f",
+    depthSlope: "vec4f",
   },
 
   RenderCamera: {
