@@ -205,9 +205,24 @@ async function applyPose() {
   if (fitPose.value) renderer.setSheetViews(state.fitted);
 }
 watch(fitPose, () => void applyPose());
-/** Tryby wyświetlania aktywnego obiektu; sheet i depth tylko z wgranym arkuszem. */
-const displays = computed(() =>
-  DISPLAYS[ui.view.active].filter((d) => ((d !== "sheet" && d !== "depth") || sheetAvailable.value) && (dev || PLAIN_DISPLAYS.includes(d))),
+/** Tryby wyświetlania celu i folii (widoczność osobno checkboxem); sheet i depth tylko z wgranym arkuszem. */
+const targetVisible = ref(true);
+const foilVisible = ref(false);
+function swapVisible() {
+  if (!foil.value) return;
+  if (targetVisible.value !== foilVisible.value) {
+    targetVisible.value = !targetVisible.value;
+    foilVisible.value = !foilVisible.value;
+  } else {
+    targetVisible.value = !targetVisible.value;
+    foilVisible.value = !targetVisible.value;
+  }
+}
+const targetDisplays = computed(() =>
+  DISPLAYS.target.filter((d) => d !== "hidden" && (dev || PLAIN_DISPLAYS.includes(d))),
+);
+const foilDisplays = computed(() =>
+  DISPLAYS.foil.filter((d) => d !== "hidden" && ((d !== "sheet" && d !== "depth") || sheetAvailable.value) && (dev || PLAIN_DISPLAYS.includes(d))),
 );
 const foil = ref<FoilStats | null>(null);
 const analysis = ref<TargetAnalysis | null>(null);
@@ -343,6 +358,8 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
     triCount = 0;
     ui.view.active = "target";
     ui.view.target = "appearance";
+    targetVisible.value = true;
+    foilVisible.value = false;
     sw.loadTarget(mesh);
     // Obraz dekoduje przeglądarka; zepsuta tekstura nie blokuje modelu, tylko daje szarość.
     const image = mesh.texture
@@ -401,7 +418,8 @@ async function buildNow(sw: ShrinkwrapEngine) {
     renderer?.foilChanged();
     if (firstBuild) {
       ui.view.active = "foil";
-      ui.view.target = "hidden";
+      targetVisible.value = false;
+      foilVisible.value = true;
     }
     // Nowa folia ma nowe id wierzchołków: stare zaznaczenie nic nie znaczy.
     if (ui.view.active === "foil") {
@@ -580,7 +598,7 @@ function loop() {
       el.width = width;
       el.height = height;
     }
-    Object.assign(renderer.view, ui.view, foil.value ? {} : { foil: "hidden" });
+    Object.assign(renderer.view, ui.view, targetVisible.value ? {} : { target: "hidden" }, foil.value && foilVisible.value ? {} : { foil: "hidden" });
     renderer.draw(camera, triCount);
   }
   frame = requestAnimationFrame(loop);
@@ -660,32 +678,49 @@ onUnmounted(() => {
   <canvas ref="canvas" />
   <Gizmo :basis="gizmoBasis" @snap="(axis, sign) => camera.lookAlong(axis, sign)" />
   <div class="header">
-    <div class="group" title="Tab">
-      <button v-for="o in OBJECTS" :key="o" :class="{ active: ui.view.active === o }" @click="ui.view.active !== o && run('toggle-active')">
-        {{ o }}
-      </button>
+    <div class="header-pill">
+      <div class="group" title="Tab">
+        <button v-for="o in OBJECTS" :key="o" :class="{ active: ui.view.active === o }" @click="ui.view.active !== o && run('toggle-active')">
+          {{ o }}
+        </button>
+      </div>
+      <div v-if="dev" class="group">
+        <button
+          v-for="m in SELECT_MODES"
+          :key="m.mode"
+          :class="{ active: ui.view.mode === m.mode, icon: true }"
+          :title="`${m.mode} ${m.label}`"
+          @click="run(`select-${m.label}`)"
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16">
+            <rect x="2.5" y="2.5" width="11" height="11" :class="{ fill: m.mode === 3 }" />
+            <line v-if="m.mode === 2" x1="2.5" y1="13.5" x2="13.5" y2="13.5" class="accent" />
+            <circle v-if="m.mode === 1" cx="2.5" cy="13.5" r="2.2" class="dot" />
+          </svg>
+        </button>
+      </div>
     </div>
-    <div v-if="dev" class="group">
-      <button
-        v-for="m in SELECT_MODES"
-        :key="m.mode"
-        :class="{ active: ui.view.mode === m.mode, icon: true }"
-        :title="`${m.mode} ${m.label}`"
-        @click="run(`select-${m.label}`)"
-      >
-        <svg viewBox="0 0 16 16" width="16" height="16">
-          <rect x="2.5" y="2.5" width="11" height="11" :class="{ fill: m.mode === 3 }" />
-          <line v-if="m.mode === 2" x1="2.5" y1="13.5" x2="13.5" y2="13.5" class="accent" />
-          <circle v-if="m.mode === 1" cx="2.5" cy="13.5" r="2.2" class="dot" />
-        </svg>
-      </button>
+    <div class="header-pill">
+      <label>
+        <input v-model="targetVisible" type="checkbox" title="show target" />
+        target
+        <select v-model="ui.view.target" :disabled="!targetVisible">
+          <option v-for="d in targetDisplays" :key="d" :value="d">{{ d }}</option>
+        </select>
+      </label>
+      <button :disabled="!foil" title="swap target / foil visibility" @click="swapVisible">⇄</button>
+      <label :class="{ off: !foil }">
+        <input v-model="foilVisible" type="checkbox" :disabled="!foil" title="show foil" />
+        foil
+        <select v-model="ui.view.foil" :disabled="!foil || !foilVisible">
+          <option v-for="d in foilDisplays" :key="d" :value="d">{{ d }}</option>
+        </select>
+      </label>
+      <label title="draw triangle wireframe edges">
+        <input v-model="ui.view.wire" type="checkbox" />
+        wire
+      </label>
     </div>
-    <label>
-      display
-      <select v-model="ui.view[ui.view.active]">
-        <option v-for="d in displays" :key="d" :value="d">{{ d }}</option>
-      </select>
-    </label>
   </div>
   <!-- Pusta scena: bez modelu pierwszy ekran mówi, co zrobić. -->
   <div v-if="!modelName" class="empty-scene">
@@ -978,7 +1013,12 @@ onUnmounted(() => {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+}
+.header-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   padding: 6px 10px;
   background: rgba(15, 18, 22, 0.85);
   border: 1px solid #2a3038;

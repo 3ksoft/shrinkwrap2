@@ -13,17 +13,17 @@ import { join, resolve } from "node:path";
 /** Kolejność ma znaczenie: pierwszy zbiór jest domyślny w menu. */
 const SOURCES = [
   // Proceduralne pierwsze: jedyny zbiór o znanych wymiarach.
-  { name: "proc", dir: join(homedir(), "Projects/shrinkrwap/assets/procedural") },
+  { name: "proc", dir: join(homedir(), "Projects/inkubator/shrinkrwap/assets/procedural") },
   // Kształty z testów silnika: `bun scripts/gen-shapes.ts`.
   { name: "proc", dir: resolve(import.meta.dir, "../generated/shapes") },
   // Modele z pełnego workflow w tym repo (qwen → Trellis): packages/assets/out.
   // GLB i samodzielne PLY (bez pary .glb o tej samej nazwie, bo Trellis zapisuje oba przy eksporcie GLB).
   // `asset.ts` zapisuje każdą postać w podkatalogu out/<id>/, więc modele są też piętro niżej.
   { name: "generated", dir: resolve(import.meta.dir, "../../assets/out"), nested: true, preferGlb: true },
-  { name: "planes", dir: join(homedir(), "Projects/cloud-compute/assets/models") },
-  { name: "bench", dir: join(homedir(), "Projects/sandblaster-3d/assets/models") },
-  { name: "slan", dir: join(homedir(), "Projects/slan/assets/generated/flat/characters/models") },
-  { name: "slanprops", dir: join(homedir(), "Projects/slan/assets/generated/flat/props/models") },
+  { name: "planes", dir: join(homedir(), "Projects/games/cloud-compute/assets/models") },
+  { name: "bench", dir: join(homedir(), "Projects/laboratorium/sandblaster-3d/assets/models") },
+  { name: "slan", dir: join(homedir(), "Projects/games/slan/assets/generated/flat/characters/models") },
+  { name: "slanprops", dir: join(homedir(), "Projects/games/slan/assets/generated/flat/props/models") },
 ];
 
 const publicDir = resolve(import.meta.dir, "../public");

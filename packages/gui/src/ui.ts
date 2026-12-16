@@ -35,7 +35,7 @@ export const POINTER_HINTS = ["drag: orbit", "wheel: zoom", "click: select", "ri
 
 export function createUi(): UiState {
   return reactive({
-    view: { active: "target", mode: 1, target: "appearance", foil: "glass" },
+    view: { active: "target", mode: 1, target: "appearance", foil: "glass", wire: true },
     selection: [0, 0, 0],
     help: false,
   });

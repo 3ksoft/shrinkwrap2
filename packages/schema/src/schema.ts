@@ -256,6 +256,7 @@ export const $ = scope({
     activeObject: "u32",
     previewNormal: "vec3f",
     previewOffset: "f32",
+    wire: "u32",
   },
 });
 

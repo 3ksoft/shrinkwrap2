@@ -1049,7 +1049,7 @@ fn pickIds(ids: vec3u, bary: vec3f) -> vec4u {
 const WIRE = /* wgsl */ `
 let fw = max(fwidth(bary), vec3f(1e-6));
 let px = bary / fw;
-let wire = (1.0 - smoothstep(0.0, 1.2, min(px.x, min(px.y, px.z)))) * smoothstep(4.0, 12.0, 1.0 / max(fw.x, max(fw.y, fw.z)));`;
+let wire = select(0.0, (1.0 - smoothstep(0.0, 1.2, min(px.x, min(px.y, px.z)))) * smoothstep(4.0, 12.0, 1.0 / max(fw.x, max(fw.y, fw.z))), camera.wire != 0u);`;
 
 const VERTEX = /* wgsl */ `
 let t = vertexIndex / 3u;
@@ -1220,12 +1220,13 @@ export interface View {
   mode: SelectMode;
   target: TargetDisplay;
   foil: FoilDisplay;
+  wire: boolean;
 }
 
 export class Renderer {
   /** Szew barw na brzegu rzutu (`SEAM_*`); wyłączony tylko do porównań. */
   seam = true;
-  readonly view: View = { active: "target", mode: 1, target: "appearance", foil: "glass" };
+  readonly view: View = { active: "target", mode: 1, target: "appearance", foil: "glass", wire: true };
   /** Mapę widocznego celu i dopasowania rzutów trzeba przeliczyć po zmianie celu, folii albo arkusza. */
   private sheetDirty = false;
   private sheetLoaded = false;
@@ -1878,7 +1879,7 @@ export class Renderer {
     this.device.queue.writeBuffer(this.baking.verts.gpu, 0, verts);
     this.device.queue.writeBuffer(this.baking.indices.gpu, 0, mesh.indices);
     const source = this.sheetLoaded ? FOIL.sheet : this.colorSource !== COLOR.gray ? FOIL.model : FOIL.solid;
-    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil, previewNormal: [0, 0, 0], previewOffset: 0 });
+    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil, previewNormal: [0, 0, 0], previewOffset: 0, wire: 0 });
     const { width, height } = mesh;
     const target = this.device.createTexture({ size: [width, height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     const row = Math.ceil((4 * width) / 256) * 256;
@@ -1977,6 +1978,7 @@ export class Renderer {
       activeObject: OBJECT[view.active],
       previewNormal: this.preview?.normal ?? [0, 0, 0],
       previewOffset: this.preview?.offset ?? 0,
+      wire: view.wire ? 1 : 0,
     });
     const visible = { target: view.target !== "hidden" && triCount > 0, foil: view.foil !== "hidden" };
     const drawObject = (pass: { setPipeline(program: unknown): void; draw(count: number): void; drawIndirect(buffer: GPUBuffer, offset: number): void }, name: ObjectName, program: unknown) => {
