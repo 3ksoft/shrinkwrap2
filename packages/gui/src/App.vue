@@ -41,47 +41,27 @@ const RESOLUTIONS = [16, 32, 64, 96, 128, 160, 192, 256];
 const res = ref(256);
 /** Siatka folii: jednolita albo adaptacyjna (grubsza tam, gdzie cel jest mało widoczny). */
 const meshKind = ref<"uniform" | "adaptive">("adaptive");
-/** Dociąganie folii do celu: odległość w h albo wyłączone (folia na skinie). */
-const PULLS = [0.5, 0.25, 0.1, 0.05];
-const pullOffset = ref<number | null>(0.05);
-watch(pullOffset, (value) => {
-  sw?.setPull(value);
-});
+/** Rozmiar komórki kratki h dla danej rozdzielczości (model w [-1, 1]³, 1 % rozmiaru modelu = 0.02 / h komórek). */
+const gridH = (r: number) => 2 / (r - 8);
+const pctToH = (pct: number, r: number) => ((pct / 100) * 2) / gridH(r);
+/** Dociąganie folii do celu: odległość w % rozmiaru modelu albo wyłączone (folia na skinie). */
+const PULLS = [0.5, 0.2, 0.1, 0.05, 0.02];
+const pullOffset = ref<number | null>(0.02);
 /** Dociąganie owijaniem (ssanie, naciąg, kontakt) zamiast krokiem do najbliższego punktu celu. */
 const wrapOn = ref(true);
-watch(wrapOn, (value) => {
-  sw?.setWrap(value);
-});
 /** Offset owijania najmniej ułamek średniej długości krawędzi wierzchołka (grań nie zsuwa się w fazę). */
 const edgeOn = ref(true);
-watch(edgeOn, (value) => {
-  sw?.setPullEdge(value);
-});
 /** Owijanie odwzorowaniem offsetu (bez ruchu stycznego) zamiast dynamiki. */
 const mapOn = ref(true);
 const membraneOn = ref(true);
-watch(membraneOn, (value) => sw?.setMembrane(value));
 /** Trzymanie wierzchołków na ścianach z błotka/naprawy (`invMass = 0`); wyłączenie puszcza je do owijania. */
 const holdOn = ref(false);
-watch(holdOn, (value) => sw?.setHold(value));
-watch(mapOn, (value) => {
-  sw?.setMap(value);
-});
 /** Flipy wzdłuż grani po owijaniu. */
 const creaseOn = ref(true);
-watch(creaseOn, (value) => {
-  sw?.setCrease(value);
-});
 /** Relaksacja styczna po dociągnięciu. */
 const relaxOn = ref(true);
-watch(relaxOn, (value) => {
-  sw?.setRelax(value);
-});
 /** Kolaps krótkich krawędzi zaraz po Surface Nets. */
 const collapseOn = ref(true);
-watch(collapseOn, (value) => {
-  sw?.setCollapse(value);
-});
 /** Rundy naprawy przecięć, igieł i odwróconych kolapsem krawędzi na końcu budowy; 0 wyłącza. */
 const REPAIRS = [0, 4, 8, 16, 32, 64, 128];
 const repairRounds = ref(128);
@@ -90,20 +70,11 @@ watch(repairRounds, (value) => {
 });
 /** Upraszczanie QEM po ułożeniu folii. */
 const simplifyOn = ref(true);
-watch(simplifyOn, (value) => {
-  sw?.setSimplify(value);
-});
 /** Flipy krawędzi spłaszczonych trójkątów po relaksacji. */
 const flipOn = ref(true);
-watch(flipOn, (value) => {
-  sw?.setFlip(value);
-});
-/** Tolerancja płaskości scalania w h. */
-const TOLERANCES = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
-const tolerance = ref(0.25);
-watch(tolerance, (value) => {
-  sw?.setAdaptTolerance(value);
-});
+/** Tolerancja płaskości scalania i QEM w % rozmiaru modelu. */
+const TOLERANCES = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10];
+const tolerance = ref(0.1);
 /** Bias na głowę/twarz: brak scalania kostek i ciaśniejsze QEM w strefie głowy (y ≥ 0.62). */
 const faceBiasOn = ref(false);
 watch(faceBiasOn, (value) => {
@@ -114,33 +85,34 @@ const mudKind = ref<"flood" | "views">("views");
 watch(mudKind, (kind) => {
   sw?.setMud(kind);
 });
-/** Zamykanie tuneli: przeloty powietrza węższe niż tyle h zatyka błotko (promień K = połowa). */
-const TUNNELS = [0, 4, 6, 8, 12, 16];
+/** Zamykanie tuneli: przeloty powietrza węższe niż tyle % rozmiaru modelu zatyka błotko, 0 wyłącza. */
+const TUNNELS = [0, 1.5, 2.5, 3.5, 5, 7];
 const tunnelWidth = ref(0);
-watch(tunnelWidth, (value) => sw?.setTunnel(value / 2));
-/** Największy promień pomiaru lokalnego pola celu, w komórkach. */
-const minFeature = ref(3);
-watch(minFeature, (value) => sw?.setMinFeature(value));
-/** Płytkie kopanie przy rzeźbieniu liniami: tyle h błotka linia trafiająca w model wycina od powietrza na wylot. */
-const DIGS = [0, 1, 2, 4, 8, 16, 32, 64];
-const carveDepth = ref(64);
-watch(carveDepth, (value) => {
-  sw?.setCarveDepth(value);
-});
+/** Największy promień pomiaru lokalnego pola celu w % rozmiaru modelu (0 wyłącza). */
+const MIN_FEATURES = [0, 0.5, 1, 1.5, 2, 3, 5];
+const minFeature = ref(1);
+/** Płytkie kopanie przy rzeźbieniu liniami w % rozmiaru modelu. */
+const DIGS = [0, 1, 2, 5, 10, 25, 50, 100];
+const carveDepth = ref(25);
 /** Linie na wylot także przez wąskie szczeliny węższe od korytarza (szpary między palcami). */
 const narrowOn = ref(true);
 watch(narrowOn, (value) => {
   sw?.setNarrow(value);
 });
-/** Rundy wygładzania powietrza po rzeźbieniu liniami (sterczące komórki błotka, ślepe dołki). */
-const SMOOTHS = [0, 1, 2, 4, 8, 16];
-const smoothRounds = ref(16);
-watch(smoothRounds, (value) => {
-  sw?.setSmooth(value);
-});
-watch(meshKind, (kind) => {
-  sw?.setAdaptive(kind === "adaptive");
-});
+/** Wygładzanie powietrza po rzeźbieniu liniami: zasięg w % rozmiaru modelu (przeliczany na rundy). */
+const SMOOTHS = [0, 0.5, 1, 2, 4, 6];
+const smoothRounds = ref(6);
+function syncScaledParams() {
+  if (!sw) return;
+  const r = res.value;
+  sw.setPull(pullOffset.value === null ? null : pctToH(pullOffset.value, r));
+  sw.setAdaptTolerance(pctToH(tolerance.value, r));
+  sw.setMinFeature(minFeature.value === 0 ? 0 : Math.round(pctToH(minFeature.value, r)));
+  sw.setTunnel(tunnelWidth.value === 0 ? 0 : Math.max(1, Math.round(pctToH(tunnelWidth.value, r) / 2)));
+  sw.setCarveDepth(carveDepth.value === 0 ? 0 : pctToH(carveDepth.value, r));
+  sw.setSmooth(smoothRounds.value === 0 ? 0 : Math.round(pctToH(smoothRounds.value, r)));
+}
+watch([res, pullOffset, tolerance, minFeature, tunnelWidth, carveDepth, smoothRounds], syncScaledParams);
 const ui = createUi();
 const sheetAvailable = ref(false);
 /** Podgląd obrazu rzutu w panelu budowy: wyrównany (ten, który rzut bierze) i oryginał sprzed wyrównania. */
@@ -621,13 +593,8 @@ onMounted(async () => {
     });
     // Ustawienia budowy z panelu: watch działa dopiero na zmianę, więc stan początkowy idzie do silnika tu.
     sw.setMud(mudKind.value);
-    sw.setCarveDepth(carveDepth.value);
-    sw.setTunnel(tunnelWidth.value / 2);
-    sw.setMinFeature(minFeature.value);
-    sw.setSmooth(smoothRounds.value);
     sw.setNarrow(narrowOn.value);
     sw.setAdaptive(meshKind.value === "adaptive");
-    sw.setPull(pullOffset.value);
     sw.setWrap(wrapOn.value);
     sw.setPullEdge(edgeOn.value);
     sw.setCrease(creaseOn.value);
@@ -639,8 +606,8 @@ onMounted(async () => {
     sw.setRepair(repairRounds.value);
     sw.setSimplify(simplifyOn.value);
     sw.setFlip(flipOn.value);
-    sw.setAdaptTolerance(tolerance.value);
     sw.setFaceBias(faceBiasOn.value ? 1 : 0);
+    syncScaledParams();
     sw.setVisibilityThreshold(threshold.value);
     const side = CUTS[cutSide.value];
     sw.setCut(side ? { axis: side[0], sign: side[1], at: cutAt.value } : null);
@@ -758,17 +725,17 @@ onUnmounted(() => {
           <option v-for="r in RESOLUTIONS" :key="r" :value="r">{{ r }}</option>
         </select>
       </label>
-      <label title="pull foil vertices to this distance from the target">
+      <label title="pull foil vertices to this distance from the target (% of model size)">
         {{ dev ? "pull" : "offset" }}
         <select v-model="pullOffset">
           <option :value="null">off</option>
-          <option v-for="o in PULLS" :key="o" :value="o">{{ o }} h</option>
+          <option v-for="o in PULLS" :key="o" :value="o">{{ o }} %</option>
         </select>
       </label>
-      <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification where the target is hidden; visible parts keep at most 0.5 h">
+      <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification (% of model size)">
         {{ dev ? "tol" : "simplify hidden" }}
         <select v-model.number="tolerance">
-          <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} h</option>
+          <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} %</option>
         </select>
       </label>
       <label title="cut plane: everything on this side of it is removed after the mud is built, so the foil closes with a cap there; snapped to a voxel wall">
@@ -798,80 +765,33 @@ onUnmounted(() => {
             <option value="views">views</option>
           </select>
         </label>
-        <label title="Ignore strands and specks with little surface area at any tested radius up to this value. Larger radii can also remove thin frames and cords.">
+        <label title="Ignore strands and specks with little surface area up to this radius (% of model size).">
           min feature
           <select v-model.number="minFeature">
-            <option v-for="r in [0, 3, 4, 6, 8]" :key="r" :value="r">{{ r === 0 ? "off" : r + " h" }}</option>
+            <option v-for="r in MIN_FEATURES" :key="r" :value="r">{{ r === 0 ? "off" : r + " %" }}</option>
           </select>
         </label>
-        <label title="close tunnels: air passages narrower than this are plugged with mud and gaps that narrow are filled away from wide air; the air grows back without closing a loop, so the foil gains no handles">
+        <label title="close tunnels: air passages narrower than this (% of model size) are plugged with mud">
           tunnels
           <select v-model.number="tunnelWidth">
-            <option v-for="w in TUNNELS" :key="w" :value="w">{{ w === 0 ? "off" : w + " h" }}</option>
+            <option v-for="w in TUNNELS" :key="w" :value="w">{{ w === 0 ? "off" : w + " %" }}</option>
           </select>
         </label>
-        <label v-if="mudKind === 'views'" title="shallow digging: a line that hits the target may cut this much mud below the air carved by lines that pass through">
+        <label v-if="mudKind === 'views'" title="shallow digging depth (% of model size)">
           dig
           <select v-model.number="carveDepth">
-            <option v-for="d in DIGS" :key="d" :value="d">{{ d === 0 ? "off" : d + " h" }}</option>
+            <option v-for="d in DIGS" :key="d" :value="d">{{ d === 0 ? "off" : d + " %" }}</option>
           </select>
         </label>
         <label v-if="mudKind === 'views'" title="lines that pass through also through gaps narrower than the carving corridor (between fingers); blind ones stay closed">
           narrow
           <input v-model="narrowOn" type="checkbox" />
         </label>
-        <label v-if="mudKind === 'views'" title="smoothing rounds after carving: lone mud cells sticking into the air and blind one-cell pits are removed">
+        <label v-if="mudKind === 'views'" title="smoothing reach after carving (% of model size, converted to rounds)">
           smooth
           <select v-model.number="smoothRounds">
-            <option v-for="n in SMOOTHS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
+            <option v-for="n in SMOOTHS" :key="n" :value="n">{{ n === 0 ? "off" : n + " %" }}</option>
           </select>
-        </label>
-        <label>
-          mesh
-          <select v-model="meshKind">
-            <option value="uniform">uniform</option>
-            <option value="adaptive">adaptive</option>
-          </select>
-        </label>
-        <label title="collapse edges shorter than 0.1 h right after Surface Nets (nearly coincident vertex pairs)">
-          collapse
-          <input v-model="collapseOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null" title="wrap: suction toward the target, shrinking tension and exact contact at the offset (instead of a step to the nearest point)">
-          wrap
-          <input v-model="wrapOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && wrapOn" title="map each vertex onto its offset from the exact nearest target point (fan-checked steps and chord contact) instead of suction and shrinking tension: no tangential sliding">
-          map
-          <input v-model="mapOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && wrapOn && mapOn && mudKind === 'views'" title="Experimental: smooth and pull unsupported spans inward while keeping a gap from the target">
-          membrane
-          <input v-model="membraneOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && wrapOn" title="Experimental: hold vertices on carved/repaired mud walls (invMass = 0); uncheck to wrap all vertices toward the target">
-          hold
-          <input v-model="holdOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && wrapOn" title="wrap offset at least a fraction of the vertex mean edge length: with edges much longer than the offset the crease slides into a chamfer">
-          edge
-          <input v-model="edgeOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && wrapOn" title="after wrapping, flip edges that cross a crease diagonally so the crease runs along mesh edges">
-          crease
-          <input v-model="creaseOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && !wrapOn" title="tangential relaxation after pulling: evens out triangles on the offset surface">
-          relax
-          <input v-model="relaxOn" type="checkbox" />
-        </label>
-        <label v-if="pullOffset !== null && !wrapOn && relaxOn" title="flip edges of flat, badly shaped triangle pairs, then relax again">
-          flip
-          <input v-model="flipOn" type="checkbox" />
-        </label>
-        <label title="simplify the laid foil (QEM edge collapses) while it stays within tol of its original surface">
-          simplify
-          <input v-model="simplifyOn" type="checkbox" />
         </label>
         <label title="preserve head/face geometry (y ≥ 0.62): keep full Surface Nets resolution, tighten QEM error limit (0.2×), and boost visibility in face crevices">
           face bias
