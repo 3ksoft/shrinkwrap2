@@ -61,6 +61,9 @@ watch(edgeOn, (value) => {
 const mapOn = ref(true);
 const membraneOn = ref(true);
 watch(membraneOn, (value) => sw?.setMembrane(value));
+/** Trzymanie wierzchołków na ścianach z błotka/naprawy (`invMass = 0`); wyłączenie puszcza je do owijania. */
+const holdOn = ref(false);
+watch(holdOn, (value) => sw?.setHold(value));
 watch(mapOn, (value) => {
   sw?.setMap(value);
 });
@@ -225,7 +228,7 @@ const lidOn = ref(false);
 watch(lidOn, (value) => sw?.setLid(value));
 /** Ustawienia budowy: folia jest nieaktualna, gdy różnią się od tych, z którymi ją zbudowano. */
 const settingsKey = computed(() =>
-  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, mapOn.value, membraneOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, faceBiasOn.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value, minFeature.value]),
+  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, mapOn.value, membraneOn.value, holdOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, faceBiasOn.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value, minFeature.value]),
 );
 const cutKey = computed(() => JSON.stringify([res.value, cutSide.value, cutAt.value]));
 const builtKey = ref("");
@@ -612,6 +615,7 @@ onMounted(async () => {
     sw.setCrease(creaseOn.value);
     sw.setMap(mapOn.value);
     sw.setMembrane(membraneOn.value);
+    sw.setHold(holdOn.value);
     sw.setRelax(relaxOn.value);
     sw.setCollapse(collapseOn.value);
     sw.setRepair(repairRounds.value);
@@ -809,6 +813,10 @@ onUnmounted(() => {
         <label v-if="pullOffset !== null && wrapOn && mapOn && mudKind === 'views'" title="Experimental: smooth and pull unsupported spans inward while keeping a gap from the target">
           membrane
           <input v-model="membraneOn" type="checkbox" />
+        </label>
+        <label v-if="pullOffset !== null && wrapOn" title="Experimental: hold vertices on carved/repaired mud walls (invMass = 0); uncheck to wrap all vertices toward the target">
+          hold
+          <input v-model="holdOn" type="checkbox" />
         </label>
         <label v-if="pullOffset !== null && wrapOn" title="wrap offset at least a fraction of the vertex mean edge length: with edges much longer than the offset the crease slides into a chamfer">
           edge

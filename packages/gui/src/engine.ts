@@ -38,7 +38,7 @@ import {
   UNIFORM_STRIDE,
   VIEW_CONE,
   VIS_HIST_AREA_SCALE,
-  TARGET_BIN,
+  targetBinRes,
   WRAP_ITERATIONS,
   WRAP_SUBSTEPS,
   wideWorkgroups,
@@ -138,6 +138,7 @@ type ParamsRecord = {
   digLid: number;
   tunnelRadius: number;
   faceBias: number;
+  noHold: number;
 };
 
 export async function createEngine() {
@@ -210,6 +211,7 @@ export async function createEngine() {
     digLid: 0,
     tunnelRadius: 0,
     faceBias: 0,
+    noHold: 0,
   };
   const writeParams = () => resources.params.write(params);
   writeParams();
@@ -559,7 +561,7 @@ export async function createEngine() {
         // (wygląd celu pod folią).
         pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
         // Kubełki celu: dokładny najbliższy punkt dla owijania.
-        const targetBins = Math.ceil(Math.ceil(res / TARGET_BIN) / CELL_GROUP);
+        const targetBins = Math.ceil(targetBinRes(res) / CELL_GROUP);
         pass.run(programs.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] });
         pass.run(programs.countTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
         pass.run(programs.scanTargetBins, { workgroups: [1, 1, 1] });
@@ -938,6 +940,12 @@ export async function createEngine() {
     /** Bias na głowę/twarz (0 wył., 1 wł.): brak scalania kostek, ciaśniejsze QEM i podbicie widoczności. */
     setFaceBias(value: number): void {
       params.faceBias = value;
+      writeParams();
+    },
+
+    /** Wstrzymanie wierzchołków na ścianach błotka/naprawy (`invMass = 0`); wyłączenie puszcza wszystkie do owijania. */
+    setHold(value: boolean): void {
+      params.noHold = value ? 0 : 1;
       writeParams();
     },
 

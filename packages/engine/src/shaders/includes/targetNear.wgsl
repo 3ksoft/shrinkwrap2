@@ -1,17 +1,14 @@
-// Kubełki celu: dokładny najbliższy punkt celu w zasięgu.
+// Kubełki celu: dokładny najbliższy punkt celu w zasięgu `targetBinReach()`.
 
 /**
- * Najbliższy punkt celu (xyz) i odległość od niego (w), dokładnie, gdy cel jest bliżej niż TARGET_REACH · h: lista
- * kubełka punktu zawiera wtedy najbliższy trójkąt. Dalej w < 0 (odległość co najmniej TARGET_REACH · h). Kandydaci z
- * `nearTri` (trójkąty najbliższe środkom komórek) nie wystarczają: gdy trójkąty celu są mniejsze od komórki,
- * prawdziwie najbliższego często wśród nich nie ma, a odległość √(z² + r²) do kandydata o r obok pozwala punktowi na
- * wysokości z zejść pod powierzchnię.
+ * Najbliższy punkt celu (xyz) i odległość od niego (w), dokładnie, gdy cel jest bliżej niż `targetBinReach()`:
+ * lista pojedynczego kubełka punktu zawiera wtedy najbliższy trójkąt. Dalej w < 0.
  */
 fn nearestOnTarget(v: vec3f) -> vec4f {
     let g = targetBinCoord(v);
     if (any(g < vec3<i32>(0)) || any(g >= vec3<i32>(i32(targetBinRes())))) { return vec4f(v, -1.0); }
     let bin = targetBinIndex(vec3<u32>(g));
-    var best = vec4f(v, TARGET_REACH * params.h);
+    var best = vec4f(v, targetBinReach());
     var found = false;
     for (var s = targetBinStart[bin]; s < targetBinStart[bin + 1u]; s++) {
         let tri = unpack_target_tri(targetTris[targetBinTris[s]]);

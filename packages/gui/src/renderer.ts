@@ -40,7 +40,7 @@ export interface Appearance {
 /** Źródło koloru w shaderze: `RenderCamera.colorSource`. */
 const COLOR = { gray: 0, vertex: 1, texture: 2, visibility: 3, gap: 4 } as const;
 /** `RenderCamera.foilSource`: folia półprzezroczysta, w kolorach arkusza, kryjąca, w kolorach pokrycia, w teksturze celu albo w niezgodności głębi rzutu. */
-const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3, model: 4, depth: 5 } as const;
+const FOIL = { glass: 0, sheet: 1, solid: 2, cover: 3, model: 4, depth: 5, held: 6 } as const;
 /** `RenderCamera.activeObject`: obiekt, którego dotyczy zaznaczenie. */
 const OBJECT = { target: 0, foil: 1 } as const;
 
@@ -1099,9 +1099,10 @@ out.bary = vec3f(f32(k == 0u), f32(k == 1u), f32(k == 2u));
 out.world = world;
 out.ids = vec3u(tri.a, tri.b, tri.c) + vec3u(1u);`;
 
-/** Folia w trybach wyświetlania: dodatkowo indeks trójkąta folii (zgoda głębi na trójkąt, `sheetTriAccept`). */
+/** Folia w trybach wyświetlania: dodatkowo indeks trójkąta folii (zgoda głębi na trójkąt, `sheetTriAccept`) i maska `held` (`invMass == 0`). */
 const FOIL_VERTEX_TRI = /* wgsl */ `${FOIL_VERTEX}
-out.tri = vec2u(vertexIndex / 3u, 0u);`;
+let heldMask = u32(verts[tri.a].invMass <= 0.0) | (u32(verts[tri.b].invMass <= 0.0) << 1u) | (u32(verts[tri.c].invMass <= 0.0) << 2u);
+out.tri = vec2u(vertexIndex / 3u, heldMask);`;
 
 /**
  * Wypiekanie barw folii do atlasu eksportu (`bake`): siatka atlasu (`bakeVerts`: pozycja, potem UV, na wierzchołek;
@@ -1151,6 +1152,11 @@ var base = vec3f(0.35, 0.72, 0.95);
 var alpha = 0.3 + 0.45 * wire;
 if (camera.foilSource == ${FOIL.solid}u) {
     base = vec3f(0.55, 0.62, 0.7);
+    alpha = 1.0;
+}
+if (camera.foilSource == ${FOIL.held}u) {
+    let h = bary.x * f32(tri.y & 1u) + bary.y * f32((tri.y >> 1u) & 1u) + bary.z * f32((tri.y >> 2u) & 1u);
+    base = mix(vec3f(0.45, 0.52, 0.62), vec3f(1.0, 0.42, 0.12), h);
     alpha = 1.0;
 }
 ${SHEET_COLOR}
@@ -1205,7 +1211,7 @@ export type ObjectName = "target" | "foil";
 export const TARGET_DISPLAYS = ["appearance", "gray", "visibility", "gap", "hidden"] as const;
 export type TargetDisplay = (typeof TARGET_DISPLAYS)[number];
 /** Wyświetlanie folii: półprzezroczysta z siatką, kryjąca, w kolorach rzutów arkusza, tekstura celu w najbliższym punkcie (bez arkusza), kontrola (samoprzecięcia, igły), pokrycie (pole celu pod trójkątem / jego pole) albo ukryta. */
-export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "depth", "model", "check", "cover", "hidden"] as const;
+export const FOIL_DISPLAYS = ["glass", "solid", "sheet", "depth", "model", "check", "cover", "held", "hidden"] as const;
 export type FoilDisplay = (typeof FOIL_DISPLAYS)[number];
 
 /** Stan widoku, który renderer czyta w każdej klatce. */
@@ -1960,7 +1966,7 @@ export class Renderer {
     const view = this.view;
     const colorSource = { appearance: this.colorSource, gray: COLOR.gray, visibility: COLOR.visibility, gap: COLOR.gap, hidden: COLOR.gray }[view.target];
     // Bez wgranego arkusza tryby sheet i depth rysują folię jak glass.
-    const foilSource = view.foil === "model" ? FOIL.model : view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : view.foil === "depth" && this.sheetLoaded ? FOIL.depth : FOIL.glass;
+    const foilSource = view.foil === "model" ? FOIL.model : view.foil === "cover" ? FOIL.cover : view.foil === "solid" ? FOIL.solid : view.foil === "held" ? FOIL.held : view.foil === "sheet" && this.sheetLoaded ? FOIL.sheet : view.foil === "depth" && this.sheetLoaded ? FOIL.depth : FOIL.glass;
     this.camera.write({
       viewProj: camera.viewProj(texture.width / texture.height),
       eye: camera.eye(),

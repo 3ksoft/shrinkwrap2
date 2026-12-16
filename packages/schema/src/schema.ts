@@ -62,6 +62,7 @@ export const $ = scope({
     tunnelRadius: "u32",
     faceBias: "f32",
     digLid: "u32",
+    noHold: "u32",
   },
 
   Counts: {

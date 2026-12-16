@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SCALE_ROUNDS, MAP_ROUNDS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CREASE_ROUNDS, CELL_GROUP, JUMP_STEPS, TARGET_BIN, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, TUNNEL_ROUNDS, COMPONENT_ROUNDS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SCALE_ROUNDS, MAP_ROUNDS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CREASE_ROUNDS, CELL_GROUP, JUMP_STEPS, targetBinRes, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, TUNNEL_ROUNDS, COMPONENT_ROUNDS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -123,7 +123,7 @@ export async function buildMud(
     ["splatDistance", (pass) => pass.run(p.splatDistance, { workgroups: wideWorkgroups(mesh.tris.length) })],
   ]);
   // Kubełki celu do dokładnego najbliższego punktu (owijanie).
-  const targetBins = Math.ceil(Math.ceil(res / TARGET_BIN) / CELL_GROUP);
+  const targetBins = Math.ceil(targetBinRes(res) / CELL_GROUP);
   await run(timing, [
     ["clearTargetBins", (pass) => pass.run(p.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] })],
     ["countTargetBins", (pass) => pass.run(p.countTargetBins, { workgroups: wideWorkgroups(mesh.tris.length) })],

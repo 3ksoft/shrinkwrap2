@@ -74,6 +74,8 @@ export const WRAP_SCALE_ROUNDS = 8;
  * `includes/targetBins.wgsl`.
  */
 export const TARGET_BIN = 2;
+export const TARGET_BIN_MIN = 64;
+export const targetBinRes = (res: number) => Math.max(Math.ceil(res / TARGET_BIN), TARGET_BIN_MIN);
 export const TARGET_REACH = 0.75;
 export const TARGET_BINS = Math.ceil(LIMITS.MAX_GRID_RES / TARGET_BIN) ** 3;
 export const TARGET_BIN_ENTRIES = 1 << 25;

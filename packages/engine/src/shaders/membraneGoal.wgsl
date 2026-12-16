@@ -1,7 +1,9 @@
-  // Po mapGoal: tylko nieruchome fragmenty. Dyskretny laplasjan z wagami 1/długość
-  // równoważy przeciwległe krawędzie o różnych długościach. Ssanie rusza też płaską membranę.
+  // Po mapGoal: nieruchome fragmenty (`invMass == 0`), a przy `noHold` też wierzchołki poza zasięgiem kubełków
+  // (`pullDir.w == 0`). Dyskretny laplasjan z wagami 1/długość równoważy przeciwległe krawędzie o różnych długościach.
   let i = gid.y * nwg.x * 64u + gid.x;
-  if (i >= atomicLoad(&counts.vertCount) || verts[i].invMass > 0.0) { return; }
+  if (i >= atomicLoad(&counts.vertCount)) { return; }
+  let loose = params.noHold != 0u && pullDir[i].w == 0.0;
+  if (verts[i].invMass > 0.0 && !loose) { return; }
   let adj = adjacency[i];
   let normal = wrapVerts[i].normal;
   var alignment = 1.0;
@@ -17,7 +19,10 @@
     weight += w;
   }
   if (weight == 0.0) { return; }
-  // Nie ściągaj do siebie dwóch stron cienkiego grzbietu.
-  let delta = smoothstep(0.0, 0.5, alignment) * (0.18 * force / weight - 0.01 * params.h * normal);
+  let delta = select(
+    smoothstep(0.0, 0.5, alignment) * (0.18 * force / weight - 0.01 * params.h * normal),
+    0.35 * force / weight,
+    loose,
+  );
   let d = length(delta);
-  if (d > 0.0) { pullDir[i] = vec4f(delta / d, min(d, 0.08 * params.h)); }
+  if (d > 0.0) { pullDir[i] = vec4f(delta / d, min(d, select(0.08, 0.25, loose) * params.h)); }
