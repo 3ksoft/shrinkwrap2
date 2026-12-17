@@ -16,6 +16,8 @@ export interface SheetSpec {
     camera: Vec3;
     rect: [number, number, number, number];
     anchor?: number;
+    /** Profil głowy: początek i koniec narastania wagi w osi Y modelu. */
+    fadeY?: [number, number];
     /** Kąt widzenia ujęcia z Depth Pro (`assets/depth-pro.py`), w stopniach. */
     fov?: number;
     /** Rejestracja perspektywiczna z `assets/perspective.ts`: zastępuje dopasowanie ortograficzne z obwiedni. */
@@ -37,6 +39,7 @@ export interface SheetSpec {
 
 /** Rekord `SheetView`: baza rzutu i odwzorowanie płaszczyzny rzutu na piksele arkusza. */
 export interface SheetViewRecord {
+  fadeY?: [number, number];
   right: Vec3;
   scale: number;
   forward: Vec3;
@@ -78,7 +81,7 @@ export function registerSheet(positions: Float32Array, spec: SheetSpec): SheetVi
     const up = cross(right, forward);
     if (view.perspective) {
       const { distance, scale, pixel, plane } = view.perspective;
-      return { right, scale, forward, enabled: 1, pixel, plane, up, depth: spec.depth ? 1 : 0, distance };
+      return { right, scale, forward, enabled: 1, pixel, plane, up, depth: spec.depth ? 1 : 0, distance, ...(view.fadeY && { fadeY: view.fadeY }) };
     }
     let uMin = Infinity;
     let uMax = -Infinity;
@@ -104,6 +107,7 @@ export function registerSheet(positions: Float32Array, spec: SheetSpec): SheetVi
     const anchored = view.anchor !== undefined && n > 0;
     return {
       right,
+      ...(view.fadeY && { fadeY: view.fadeY }),
       scale: h / (yMax - yMin),
       forward,
       enabled: 1,

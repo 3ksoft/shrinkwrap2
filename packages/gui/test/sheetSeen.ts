@@ -131,6 +131,38 @@ const check = (ok: boolean, text: string) => {
   const c = (SHEET_COVER_LO + SHEET_COVER_HI) / 2;
   const expected = Math.sqrt(1 - c * c);
   check(Math.abs(r / R - expected) < 0.02, `zwrócenie na sferze: brzeg rzutu r/R = ${(r / R).toFixed(4)} (oczekiwany ${expected.toFixed(4)}, cos ${c})`);
+
+  // Zielony profil +X na szarej sferze. Przejście w Y od -0.15 do 0.15.
+  renderer.setSheet({
+    image: solid(SIZE, SIZE, [0, 1, 0], () => true),
+    views: [{ ...view, right: [0, 0, -1], forward: [-1, 0, 0], fadeY: [-0.15, 0.15] }],
+  });
+  camera.lookAlong(0, 1);
+  renderer.view.foil = "sheet";
+  renderer.view.wire = false;
+  const profile = await shot(camera, target.indices.length / 3);
+  const green = (pixels: Uint8Array, y: number) => {
+    const [red, g] = pixel(pixels, ...project(camera, [Math.sqrt((R + s) ** 2 - y ** 2), y, 0]));
+    return g - red;
+  };
+  check(green(profile, 0.25) > 160 && green(profile, -0.25) < 5, "profil tylko nad szyją");
+  check(green(profile, 0) > 40 && green(profile, 0) < green(profile, 0.25) - 30, "płynna waga na szyi");
+  renderer.setHeadProfiles(false);
+  check(green(await shot(camera, target.indices.length / 3), 0.25) < 5, "wyłączenie profilu bez przebudowy");
+  renderer.setHeadProfiles(true);
+  // Środek przejścia przesunięty do −0.45 (przejście −0.6 … −0.3): y = −0.25 w pełni z profilu; do 0.45: y = 0.25 bez profilu.
+  renderer.setProfileFrom(-0.45);
+  check(green(await shot(camera, target.indices.length / 3), -0.25) > 160, "profil przesunięty w dół");
+  renderer.setProfileFrom(0.45);
+  check(green(await shot(camera, target.indices.length / 3), 0.25) < 5, "profil przesunięty w górę");
+  renderer.setProfileFrom(null);
+  // Inny obraz tego samego arkusza (`original` w GUI): rejestracja i profil zostają, zmienia się tylko barwa rzutu.
+  renderer.setSheetImage(solid(SIZE, SIZE, [1, 0, 0], () => true));
+  check(green(await shot(camera, target.indices.length / 3), 0.25) < -160, "podmiana obrazu arkusza");
+  renderer.setSheetImage(solid(SIZE, SIZE, [0, 1, 0], () => true));
+  check(green(await shot(camera, target.indices.length / 3), 0.25) > 160, "powrót do pierwszego obrazu");
+  renderer.view.foil = "depth";
+  renderer.view.wire = true;
 }
 
 {

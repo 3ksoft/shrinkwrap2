@@ -11,8 +11,8 @@
   // Mały promień odróżnia nitkę od pobliskiej głowy, większy usuwa
   // szersze, odosobnione strzępy. Większy próg zachowuje wcześniejsze odrzucenia.
   keepTri[t] = 0u;
-  for (var r = 3; r <= i32(params.minFeature); r++) {
-    if (r > 4 && r % 2 != 0) { continue; }
+  for (var r = 2; r <= i32(params.minFeature); r++) {
+    if (r > 8 && r % 2 != 0 && r != i32(params.minFeature)) { continue; }
     let threshold = u32(0.45 * 3.14159265 * f32(r * r) * FEATURE_AREA_SCALE);
     var sum = 0u;
     for (var z = -r; z <= r && sum < threshold; z++) {

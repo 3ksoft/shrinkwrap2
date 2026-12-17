@@ -1,5 +1,5 @@
-  // Po mapGoal: nieruchome fragmenty (`invMass == 0`), a przy `noHold` też wierzchołki poza zasięgiem kubełków
-  // (`pullDir.w == 0`). Dyskretny laplasjan z wagami 1/długość równoważy przeciwległe krawędzie o różnych długościach.
+  // Po mapGoal: nieruchome fragmenty (`invMass == 0`), a przy `noHold` też wierzchołki bez kroku.
+  // Samo zatrzymanie nie daje zapasu do celu. Ten ustala osobno membraneLimit.
   let i = gid.y * nwg.x * 64u + gid.x;
   if (i >= atomicLoad(&counts.vertCount)) { return; }
   let loose = params.noHold != 0u && pullDir[i].w == 0.0;

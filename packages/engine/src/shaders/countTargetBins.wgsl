@@ -1,4 +1,4 @@
-  // Liczba trójkątów celu w kubełkach: każdy kubełek, który przecina prostopadłościan trójkąta powiększony o zasięg.
+  // Liczymy każdy kubełek przecinający prostopadłościan trójkąta.
   let t = gid.y * nwg.x * 64u + gid.x;
   if (t >= params.targetTriCount) { return; }
   if (params.minFeature != 0u && keepTri[t] == 0u) { return; }

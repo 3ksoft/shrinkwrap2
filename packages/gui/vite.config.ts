@@ -51,5 +51,7 @@ export default defineConfig({
   // podlinkowane do public/models — vite serwuje je w devie bez kopiowania.
   assetsInclude: ["**/*.glb"],
   build: { copyPublicDir: false },
+  // Worker atlasu UV (`atlasWorker.ts`) ładuje xatlas-wasm dynamicznym importem, a format iife nie dzieli kodu.
+  worker: { format: "es" },
   plugins: [vue(),publicWithoutModels()],
 });

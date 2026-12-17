@@ -18,13 +18,13 @@ fn wrapContact(i: u32, src: vec3f, to: vec3f, lift: bool) -> vec3f {
     if (step > room) { p = src + (to - src) * (room / step); }
     let near = nearestOnTarget(p);
     // Bliżej ściany odcięcia niż celu: wierzchołek zaślepki leży na ścianie, a cel za przekrojem go nie odpycha.
-    let far = select(near.w, TARGET_REACH * params.h, near.w < 0.0);
+    let far = select(near.w, targetBinReach(), near.w < 0.0);
     if (cutGap(p) < far) {
         wrapVerts[i].dist = far;
         return toCutWall(p);
     }
     if (near.w < 0.0) {
-        wrapVerts[i].dist = TARGET_REACH * params.h;
+        wrapVerts[i].dist = targetBinReach();
         return p;
     }
     if (near.w < 1e-12) { return src; }

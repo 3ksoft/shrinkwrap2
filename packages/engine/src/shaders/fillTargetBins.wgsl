@@ -1,4 +1,4 @@
-  // Trójkąt celu idzie do każdego kubełka, który przecina jego prostopadłościan powiększony o zasięg, pod początek
+  // Trójkąt celu idzie do każdego kubełka, który przecina jego prostopadłościan, pod początek
   // listy kubełka z `scanTargetBins`. Wpis poza tablicą liczy `binOverflow`.
   let t = gid.y * nwg.x * 64u + gid.x;
   if (t >= params.targetTriCount) { return; }

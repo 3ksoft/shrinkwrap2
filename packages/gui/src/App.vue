@@ -9,7 +9,7 @@ import Histogram from "./Histogram.vue";
 import { createEngine, type FoilStats, type ShrinkwrapEngine, type TargetAnalysis } from "./engine";
 import { loadModel, parseModel, type TargetMesh } from "./mesh";
 import { foilToObj } from "./obj";
-import { padAtlas, unwrapFoil } from "./atlas";
+import { padAtlas, unwrapFoilInWorker } from "./atlas";
 import { encodeGlb } from "./glbExport";
 import { Renderer, SHEET_DEPTH_TOLERANCE } from "./renderer";
 import { css, DEEP, FLIPPED, INTERSECTION, NEEDLE } from "./palette";
@@ -39,20 +39,27 @@ const COLORS = { intersection: css(INTERSECTION), flipped: css(FLIPPED), needle:
 const RESOLUTIONS = [16, 32, 64, 96, 128, 160, 192, 256];
 /** Najdrobniejsza kratka: siatka adaptacyjna scala ją tam, gdzie powierzchnia jest płaska albo zakryta. */
 const res = ref(256);
+const mudRes = ref(0);
+watch(res, (r) => {
+  if (mudRes.value && mudRes.value < r) mudRes.value = 0;
+});
 /** Siatka folii: jednolita albo adaptacyjna (grubsza tam, gdzie cel jest mało widoczny). */
 const meshKind = ref<"uniform" | "adaptive">("adaptive");
 /** Rozmiar komórki kratki h dla danej rozdzielczości (model w [-1, 1]³, 1 % rozmiaru modelu = 0.02 / h komórek). */
 const gridH = (r: number) => 2 / (r - 8);
 const pctToH = (pct: number, r: number) => ((pct / 100) * 2) / gridH(r);
 /** Dociąganie folii do celu: odległość w % rozmiaru modelu albo wyłączone (folia na skinie). */
-const PULLS = [0.5, 0.2, 0.1, 0.05, 0.02];
-const pullOffset = ref<number | null>(0.02);
+const PULLS = [0.5, 0.2, 0.1, 0.05, 0.02, 0];
+const pullOffset = ref<number | null>(0);
 /** Dociąganie owijaniem (ssanie, naciąg, kontakt) zamiast krokiem do najbliższego punktu celu. */
 const wrapOn = ref(true);
 /** Offset owijania najmniej ułamek średniej długości krawędzi wierzchołka (grań nie zsuwa się w fazę). */
-const edgeOn = ref(true);
-/** Owijanie odwzorowaniem offsetu (bez ruchu stycznego) zamiast dynamiki. */
+const edgeOn = ref(false);
+watch(edgeOn, (value) => sw?.setPullEdge(value));
+/** Owijanie odwzorowaniem offsetu z opcjonalnym więzem długości. */
 const mapOn = ref(true);
+const strainOn = ref(true);
+watch(strainOn, (value) => sw?.setStrain(value));
 const membraneOn = ref(true);
 /** Trzymanie wierzchołków na ścianach z błotka/naprawy (`invMass = 0`); wyłączenie puszcza je do owijania. */
 const holdOn = ref(false);
@@ -73,8 +80,8 @@ const simplifyOn = ref(true);
 /** Flipy krawędzi spłaszczonych trójkątów po relaksacji. */
 const flipOn = ref(true);
 /** Tolerancja płaskości scalania i QEM w % rozmiaru modelu. */
-const TOLERANCES = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10];
-const tolerance = ref(0.1);
+const TOLERANCES = [0, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10];
+const tolerance = ref(0);
 /** Bias na głowę/twarz: brak scalania kostek i ciaśniejsze QEM w strefie głowy (y ≥ 0.62). */
 const faceBiasOn = ref(false);
 watch(faceBiasOn, (value) => {
@@ -107,17 +114,38 @@ function syncScaledParams() {
   const r = res.value;
   sw.setPull(pullOffset.value === null ? null : pctToH(pullOffset.value, r));
   sw.setAdaptTolerance(pctToH(tolerance.value, r));
-  sw.setMinFeature(minFeature.value === 0 ? 0 : Math.round(pctToH(minFeature.value, r)));
-  sw.setTunnel(tunnelWidth.value === 0 ? 0 : Math.max(1, Math.round(pctToH(tunnelWidth.value, r) / 2)));
-  sw.setCarveDepth(carveDepth.value === 0 ? 0 : pctToH(carveDepth.value, r));
-  sw.setSmooth(smoothRounds.value === 0 ? 0 : Math.round(pctToH(smoothRounds.value, r)));
+  const m = mudRes.value || r;
+  sw.setMinFeature(minFeature.value);
+  sw.setTunnel(tunnelWidth.value === 0 ? 0 : Math.max(1, Math.round(pctToH(tunnelWidth.value, m) / 2)));
+  sw.setCarveDepth(carveDepth.value === 0 ? 0 : pctToH(carveDepth.value, m));
+  sw.setSmooth(smoothRounds.value === 0 ? 0 : Math.round(pctToH(smoothRounds.value, m)));
 }
-watch([res, pullOffset, tolerance, minFeature, tunnelWidth, carveDepth, smoothRounds], syncScaledParams);
+watch([res, mudRes, pullOffset, tolerance, minFeature, tunnelWidth, carveDepth, smoothRounds], syncScaledParams);
 const ui = createUi();
 const sheetAvailable = ref(false);
 /** Podgląd obrazu rzutu w panelu budowy: wyrównany (ten, który rzut bierze) i oryginał sprzed wyrównania. */
-const sheetPreview = ref<{ image: string; original: string | null; size: string; depth: boolean } | null>(null);
+const sheetPreview = ref<{ image: string; original: string | null; size: string; depth: boolean; profiles: boolean } | null>(null);
+const headProfiles = ref(true);
+watch(headProfiles, (enabled) => renderer?.setHeadProfiles(enabled));
+/** Boki głowy sięgają od czubka modelu w dół o tyle % rozmiaru modelu (środek przejścia `fadeY`); start z arkusza. */
+const profileDepth = ref(12);
+/** Najwyższe Y celu z arkuszem: od niego liczy się `profileDepth`. */
+let profileTop = 1;
+watch(profileDepth, (pct) => renderer?.setProfileFrom(profileTop - (pct / 100) * 2));
 const sheetOriginal = ref(false);
+type SheetImage = { image: ImageBitmap; depth?: { width: number; height: number; data: Float32Array } };
+/** Obrazy wgranego arkusza: wyrównany i oryginał sprzed wyrównania (`alignedFrom`, wczytywany przy pierwszym użyciu). */
+let sheetImages: { aligned: SheetImage; original: (() => Promise<SheetImage>) | null } | null = null;
+/** `original` przełącza obraz rzutu (podgląd, folia, wypiekanie GLB) bez zmiany rejestracji. */
+async function applySheetImage() {
+  const state = sheetImages;
+  if (!state || !renderer) return;
+  const wanted = sheetOriginal.value && state.original !== null;
+  const use = wanted ? await state.original!() : state.aligned;
+  if (sheetImages !== state || (sheetOriginal.value && state.original !== null) !== wanted) return;
+  renderer.setSheetImage(use.image, use.depth);
+}
+watch(sheetOriginal, () => void applySheetImage());
 /** Rzut arkusza porównuje głębię obrazu z celem; wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
 const depthAware = ref(true);
 watch(depthAware, (value) => renderer?.setDepthAware(value));
@@ -215,7 +243,7 @@ const lidOn = ref(false);
 watch(lidOn, (value) => sw?.setLid(value));
 /** Ustawienia budowy: folia jest nieaktualna, gdy różnią się od tych, z którymi ją zbudowano. */
 const settingsKey = computed(() =>
-  JSON.stringify([res.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, mapOn.value, membraneOn.value, holdOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, faceBiasOn.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value, minFeature.value]),
+  JSON.stringify([res.value, mudRes.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, strainOn.value, mapOn.value, membraneOn.value, holdOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, faceBiasOn.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value, minFeature.value]),
 );
 const cutKey = computed(() => JSON.stringify([res.value, cutSide.value, cutAt.value]));
 const builtKey = ref("");
@@ -247,6 +275,7 @@ const foilIssues = computed(() => {
     f.openQuads ? `${f.openQuads} open quads` : "",
     f.check.intersections ? `${f.check.intersections} self-intersecting pairs` : "",
     f.check.binOverflow ? "self-intersection check incomplete (bin overflow)" : "",
+    f.contact.binOverflow ? `target contact incomplete (${f.contact.binOverflow} missing bin entries)` : "",
     f.check.adjacencyErrors ? `${f.check.adjacencyErrors} adjacency errors` : "",
   ];
   return issues.filter(Boolean).join(" · ");
@@ -266,6 +295,7 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   if (sheetPreview.value) URL.revokeObjectURL(sheetPreview.value.image);
   sheetPreview.value = null;
   renderer?.setSheet(null);
+  sheetImages = null;
   sheetPose = null;
   poseInfo.value = "";
   if (!url || !renderer) return;
@@ -285,6 +315,28 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   const storedViews = spec.views.filter((v) => v.pose);
   const views = registerSheet(mesh.positions, { ...spec, views: spec.views.map(({ pose: _, ...view }) => view) });
   renderer.setSheet({ image: bitmap, views, ...(depth ? { depth } : {}) });
+  const from = spec.alignedFrom;
+  let original: Promise<SheetImage> | null = null;
+  sheetImages = {
+    aligned: { image: bitmap, ...(depth ? { depth } : {}) },
+    // Oryginał ma wymiary wyrównanego (`align.ts` wypieka w jego siatce) i własną głębię, gdy wyrównano też głębię.
+    original: from
+      ? () => (original ??= (async () => {
+          const image = await createImageBitmap(await (await fetch(new URL(from.image, base))).blob());
+          const own = depth && from.depth
+            ? { ...depth, data: Float32Array.from(new Uint16Array(await (await fetch(new URL(from.depth, base))).arrayBuffer()), (v) => v / 65535) }
+            : depth;
+          return { image, ...(own ? { depth: own } : {}) };
+        })())
+      : null,
+  };
+  if (sheetOriginal.value) void applySheetImage();
+  const fade = views.find((view) => view.fadeY)?.fadeY;
+  if (fade) {
+    profileTop = -Infinity;
+    for (let i = 1; i < mesh.positions.length; i += 3) profileTop = Math.max(profileTop, mesh.positions[i]!);
+    profileDepth.value = Math.round(((profileTop - (fade[0] + fade[1]) / 2) / 2) * 1000) / 10;
+  }
   // Ogniskowa z Depth Pro (px obrazu): perspektywa dopasowania pozy; bez niej dobierana z sylwetki.
   const fov = spec.depth?.fov ?? spec.views[0]?.fov;
   const focal = spec.depth?.focal ?? (fov ? bitmap.width / 2 / Math.tan((fov * Math.PI) / 360) : 0);
@@ -303,6 +355,7 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   void applyPose();
   sheetAvailable.value = true;
   sheetPreview.value = {
+    profiles: views.some(view => view.fadeY),
     image: URL.createObjectURL(blob),
     original: spec.alignedFrom ? new URL(spec.alignedFrom.image, base).href : null,
     depth: Boolean(spec.depth),
@@ -362,7 +415,8 @@ async function show(name: string, load: () => Promise<TargetMesh>, url: string |
 
 // Budowa tylko na żądanie (przycisk build, klawisz b), po analizie celu.
 function rebuildFoil() {
-  if (!sw || !loaded.value || triCount === 0 || building.value) return currentBuild;
+  // Eksport GLB liczy atlas w workerze na odczytanej folii, a potem wypieka ją z GPU: przebudowa w tym czasie by je rozjechała.
+  if (!sw || !loaded.value || triCount === 0 || building.value || exporting.value) return currentBuild;
   return (currentBuild = buildNow(sw));
 }
 
@@ -383,7 +437,7 @@ async function buildNow(sw: ShrinkwrapEngine) {
     foil.value = await sw.buildFoil(at, (label) => {
       stage = label;
       show();
-    });
+    }, mudRes.value || undefined);
     buildInfo.value = `built in ${seconds()} s`;
     builtKey.value = key;
     builtCutKey.value = cut;
@@ -433,8 +487,16 @@ async function exportGlb() {
   exporting.value = true;
   const start = performance.now();
   try {
-    exportInfo.value = "unwrapping UVs…";
-    const atlas = await unwrapFoil(await sw.readFoil(), BAKE_RESOLUTION);
+    // Atlas w workerze (kilkadziesiąt sekund przy gęstej folii): pod przyciskiem etap i czas.
+    let stage = "charts";
+    const unwrapStart = performance.now();
+    const report = () => (exportInfo.value = `unwrapping UVs: ${stage} · ${((performance.now() - unwrapStart) / 1000).toFixed(0)} s`);
+    report();
+    const tick = setInterval(report, 500);
+    const atlas = await unwrapFoilInWorker(await sw.readFoil(), BAKE_RESOLUTION, (label) => {
+      stage = label;
+      report();
+    }).finally(() => clearInterval(tick));
     exportInfo.value = `baking texture ${atlas.width}×${atlas.height}…`;
     const rgba = padAtlas(await renderer.bake(atlas), atlas.width, atlas.height);
     const canvas = new OffscreenCanvas(atlas.width, atlas.height);
@@ -597,6 +659,7 @@ onMounted(async () => {
     sw.setAdaptive(meshKind.value === "adaptive");
     sw.setWrap(wrapOn.value);
     sw.setPullEdge(edgeOn.value);
+    sw.setStrain(strainOn.value);
     sw.setCrease(creaseOn.value);
     sw.setMap(mapOn.value);
     sw.setMembrane(membraneOn.value);
@@ -725,12 +788,27 @@ onUnmounted(() => {
           <option v-for="r in RESOLUTIONS" :key="r" :value="r">{{ r }}</option>
         </select>
       </label>
+      <label title="Grid for carving and digging. Auto follows foil resolution. A finer grid is cached for reuse across lower foil resolutions.">
+        mud res
+        <select v-model.number="mudRes">
+          <option :value="0">auto</option>
+          <option v-for="r in RESOLUTIONS.filter(n => n >= res)" :key="r" :value="r">{{ r }}</option>
+        </select>
+      </label>
       <label title="pull foil vertices to this distance from the target (% of model size)">
         {{ dev ? "pull" : "offset" }}
         <select v-model="pullOffset">
           <option :value="null">off</option>
           <option v-for="o in PULLS" :key="o" :value="o">{{ o }} %</option>
         </select>
+      </label>
+      <label v-if="pullOffset !== null" title="keep the foil at least ¼ of its edge length from the target: smoother on details smaller than a triangle and sharp creases, but looser the lower the resolution">
+        edge
+        <input v-model="edgeOn" type="checkbox" />
+      </label>
+      <label v-if="pullOffset !== null && wrapOn && mapOn" title="Resist stretching and compression during wrapping. Vertices can slide along the target without increasing the requested offset.">
+        strain
+        <input v-model="strainOn" type="checkbox" />
       </label>
       <label v-if="meshKind === 'adaptive' || simplifyOn" title="shape tolerance of merging and simplification (% of model size)">
         {{ dev ? "tol" : "simplify hidden" }}
@@ -804,7 +882,7 @@ onUnmounted(() => {
           </select>
         </label>
       </template>
-      <button class="build" :class="{ active: stale && !building }" :disabled="building || !stale || !loaded" title="build the foil with these settings (b)" @click="rebuildFoil">
+      <button class="build" :class="{ active: stale && !building }" :disabled="building || exporting || !stale || !loaded" title="build the foil with these settings (b)" @click="rebuildFoil">
         {{ building ? "building…" : stale ? "build" : "built" }}
       </button>
       <div v-if="building" class="progress" />
@@ -829,7 +907,15 @@ onUnmounted(() => {
         @click="sheetLarge = !sheetLarge"
       />
       <div class="muted">{{ sheetPreview.size }}</div>
-      <label v-if="sheetPreview.original" title="show the image before it was bent to the model silhouette (preview only, the projection keeps the aligned one)">
+      <label v-if="sheetPreview.profiles" title="Use side projections on the head in sheet preview and GLB texture export">
+        head profiles
+        <input v-model="headProfiles" type="checkbox" />
+      </label>
+      <label v-if="sheetPreview.profiles && headProfiles" title="side projections reach this far down from the top of the model (% of model size, middle of the blend); below it the front and back views">
+        <input v-model.number="profileDepth" class="cut-at" type="range" min="0" max="100" step="0.5" />
+        {{ profileDepth.toFixed(1) }} %
+      </label>
+      <label v-if="sheetPreview.original" title="project and show the image before it was bent to the model silhouette (same registration; also used by the GLB texture export)">
         original
         <input v-model="sheetOriginal" type="checkbox" />
       </label>

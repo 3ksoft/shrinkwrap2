@@ -64,13 +64,13 @@ export const WRAP_SUBSTEPS = 40;
 export const WRAP_ITERATIONS = 8;
 /** Offset owijania na krawędź (`Params.pullEdge`, przełącznik w GUI): offset wierzchołka najmniej tyle średniej długości jego krawędzi. */
 export const WRAP_EDGE_OFFSET = 0.25;
-/** Rundy dociągania odwzorowaniem offsetu (`mapGoal`, `mapStep`, `commitRelax`). */
+/** Rundy dociągania odwzorowaniem offsetu (`farGoal`, `mapGoal`, `mapStep`, `commitRelax`). */
 export const MAP_ROUNDS = 24;
 /** Rundy wygładzania skali długości do offsetu na krawędź (`spreadScale`, `commitScale`). */
 export const WRAP_SCALE_ROUNDS = 8;
 /**
- * Kubełki celu do dokładnego najbliższego punktu: kostki TARGET_BIN³ komórek, w każdej trójkąty celu bliższe niż
- * TARGET_REACH · h (prostopadłościanem); wspólna tablica list ma TARGET_BIN_ENTRIES wpisów. Te same liczby w
+ * Kubełki zawierają trójkąty, których prostopadłościany przecinają kubełek.
+ * Wspólna tablica list ma TARGET_BIN_ENTRIES wpisów. Te same liczby w
  * `includes/targetBins.wgsl`.
  */
 export const TARGET_BIN = 2;
@@ -194,6 +194,8 @@ export const SHADER_NAMES = [
   "smoothAir",
   "commitAir",
   "dropAir",
+  "saveMud",
+  "reduceMud",
   "cutAir",
   "clampCut",
   "clearCutDepth",
@@ -298,7 +300,9 @@ export const SHADER_NAMES = [
   "spreadScale",
   "commitScale",
   "wrapOffset",
+  "farGoal",
   "mapGoal",
+  "mapStrain",
   "membraneGoal",
   "membraneLimit",
   "mapStep",

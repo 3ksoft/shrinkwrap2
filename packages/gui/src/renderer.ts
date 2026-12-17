@@ -508,12 +508,24 @@ fn sheetMajority(mean: f32) -> f32 {
  * tylko przez \`sheetBehindAccept\`. Duży trójkąt drzwi sejfu, w większości widocznych, brał całością i piksele schowane
  * za końcówką rączki dostawały z obrazu tę końcówkę.
  */
+fn sheetRegion(k: u32, world: vec3f) -> f32 {
+    let fade = sheetViews[k].fadeY;
+    if (fade.y <= fade.x) { return 1.0; }
+    // Profil głowy wycentrowanej na osi Y: przód twarzy zostaje z przedniego rzutu.
+    let side = -dot(world.xz, sheetViews[k].forward.xz);
+    let front = max(world.z, 0.0);
+    let facing = side / max(length(vec2f(side, front)), 1e-5);
+    return smoothstep(fade.x, fade.y, world.y) * smoothstep(0.32, 0.60, facing);
+}
+
 fn sheetSample(k: u32, world: vec3f, accept: f32) -> vec4f {
     if (sheetViews[k].enabled == 0u) { return vec4f(0.0); }
+    let region = sheetRegion(k, world);
+    if (region == 0.0) { return vec4f(0.0); }
     let source = sheetSource(k, world);
     let texel = sheetTexel(k, source);
     let gate = select(1.0, sheetBehindAccept(k, world, source), sheetOccluded(k, world, source));
-    return vec4f(texel.rgb, texel.a * accept * gate);
+    return vec4f(texel.rgb, texel.a * accept * gate * region);
 }
 
 /**
@@ -573,7 +585,7 @@ for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
     var weight = 0.0;
     for (var i = 0u; i < 7u; i++) {
         let p = points[i].x * a + points[i].y * b + points[i].z * c;
-        let w = sheetTexel(k, sheetSource(k, p)).a;
+        let w = sheetTexel(k, sheetSource(k, p)).a * sheetRegion(k, p);
         if (w == 0.0) { continue; }
         sum += w * sheetAccept(k, p);
         weight += w;
@@ -622,6 +634,8 @@ let c = verts[t.c].pos;
 let p = (a + b + c) / 3.0;
 let normal = normalize(cross(b - a, c - a));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    // Lokalny profil nie może zmieniać dopasowania barw całej postaci.
+    if (sheetViews[k].fadeY.y > sheetViews[k].fadeY.x) { continue; }
     let sheet = sheetSample(k, p, sheetMajority(sheetTriAccept[4u * gid.x][k]));
     if (sheet.a * sheetCover(k, p, normal) < 0.5) { continue; }
     let texel = targetProjected(p, normal);
@@ -862,6 +876,7 @@ let texel = targetProjected(p, normal);
 if (texel.a == 0.0) { return; }
 let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb, vec3f(0.0), vec3f(1.0));
 for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
+    if (sheetViews[k].fadeY.y > sheetViews[k].fadeY.x) { continue; }
     let sheet = sheetSample(k, p, sheetMajority(sheetTriAccept[4u * gid.x][k]));
     if (sheet.a * sheetCover(k, p, normal) < 0.5) { continue; }
     let c = clamp(vec3i(floor(seamCell(p))), vec3i(0), vec3i(${SEAM_RES - 1}));
@@ -954,6 +969,7 @@ if (camera.foilSource == ${FOIL.sheet}u) {
         let corner = 4u * tri.x + 1u;
         let accept = bary.x * sheetTriAccept[corner][k] + bary.y * sheetTriAccept[corner + 1u][k] + bary.z * sheetTriAccept[corner + 2u][k];
         let sheet = sheetSample(k, world, sheetMajority(accept));
+        if (sheet.a == 0.0) { continue; }
         let c = sheetFacing(k, world, normal);
         let w = c * c * sheet.a;
         sum += w * sheet.rgb;
@@ -985,7 +1001,7 @@ if (camera.foilSource == ${FOIL.depth}u) {
         let source = sheetSource(k, world);
         let occluded = sheetOccluded(k, world, source);
         let behind = select(0.0, sheetBehind(k, world, source), occluded);
-        if (sheetViews[k].enabled == 0u || behind > 1e8 || sheetTexel(k, source).a * sheetCover(k, world, normal) < 0.5) { continue; }
+        if (sheetViews[k].enabled == 0u || behind > 1e8 || sheetTexel(k, source).a * sheetCover(k, world, normal) * sheetRegion(k, world) < 0.5) { continue; }
         let own = select(sheetDepthSigned(k, sheetUv(k, source), seenFacing(k, source)), behind, occluded);
         signed = widerResidual(signed, own);
         covered = true;
@@ -1243,6 +1259,9 @@ export class Renderer {
   private preview: CutPlane | null = null;
   /** Widoki wgranego arkusza z flagą głębi z `setSheet` (bez głębi obrazu 0). */
   private sheetViewRecords: SheetViewRecord[] = [];
+  private headProfiles = true;
+  /** Środek przejścia `fadeY` boków głowy w Y modelu (szerokość z arkusza); null bierze `fadeY` z arkusza. */
+  private profileFrom: number | null = null;
   /** Rzut porównuje głębię obrazu z celem (`SheetView.depth`); wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
   private depthAware = true;
   /** Tolerancja testu głębi w rozrzutach dopasowania (`depthTolerance`). */
@@ -1768,7 +1787,7 @@ export class Renderer {
     const { views } = this.sheet;
     const stride = views.compiledInfo.physicalStride;
     const staging = new DataView(new ArrayBuffer(stride * SHEET_VIEWS));
-    records.forEach((record, k) => views.encodeInto(record, staging, k * stride));
+    records.forEach((record, k) => views.encodeInto({ ...record, fadeY: record.fadeY ?? [0, 0] }, staging, k * stride));
     this.device.queue.writeBuffer(views.gpu, 0, staging.buffer);
   }
 
@@ -1796,8 +1815,27 @@ export class Renderer {
       this.sheetLoaded = false;
       return;
     }
+    this.uploadSheet(sheet.image, sheet.depth);
+    this.sheetViewRecords = sheet.depth ? sheet.views : sheet.views.map((view) => ({ ...view, depth: 0 }));
+    this.profileFrom = null;
+    this.writeSheetViews(this.awareViews());
+    this.sheetLoaded = true;
+    this.sheetDirty = true;
+  }
+
+  /**
+   * Inny obraz tego samego arkusza (oryginał sprzed wyrównania, `alignedFrom`) z jego głębią: rejestracje widoków,
+   * profile i ustawienia rzutu zostają.
+   */
+  setSheetImage(image: ImageBitmap | { width: number; height: number; data: Uint8Array }, depth?: { width: number; height: number; data: Float32Array }): void {
+    if (!this.sheetLoaded) return;
+    this.uploadSheet(image, depth);
+    this.sheetDirty = true;
+  }
+
+  /** Obraz arkusza do tekstury i głębia obrazu (bez niej 1 × 1); zmiana rozmiaru przebudowuje wiązania. */
+  private uploadSheet(image: ImageBitmap | { width: number; height: number; data: Uint8Array }, imageDepthData?: { width: number; height: number; data: Float32Array }): void {
     const { texture } = this.sheet;
-    const { image } = sheet;
     if (texture.gpu.width !== image.width || texture.gpu.height !== image.height) {
       texture.resize([image.width, image.height]);
       const fit = Math.min(1, SHEET_SEEN_MAX / Math.max(image.width, image.height));
@@ -1809,17 +1847,13 @@ export class Renderer {
     } else {
       this.device.queue.copyExternalImageToTexture({ source: image }, { texture: texture.gpu }, [image.width, image.height]);
     }
-    const depth = sheet.depth ?? { width: 1, height: 1, data: new Float32Array(1) };
+    const depth = imageDepthData ?? { width: 1, height: 1, data: new Float32Array(1) };
     const imageDepth = this.sheet.imageDepth;
     if (imageDepth.gpu.width !== depth.width || imageDepth.gpu.height !== depth.height) {
       imageDepth.resize([depth.width, depth.height]);
       this.engine.rebindResources();
     }
     this.device.queue.writeTexture({ texture: imageDepth.gpu }, depth.data, { bytesPerRow: 4 * depth.width }, [depth.width, depth.height]);
-    this.sheetViewRecords = sheet.depth ? sheet.views : sheet.views.map((view) => ({ ...view, depth: 0 }));
-    this.writeSheetViews(this.awareViews());
-    this.sheetLoaded = true;
-    this.sheetDirty = true;
   }
 
   /** Nowe rejestracje rzutów wgranego arkusza (np. dopasowana poza) bez ponownego wgrywania obrazu; flaga głębi zostaje. */
@@ -1848,7 +1882,28 @@ export class Renderer {
 
   /** Widoki do bufora: flaga głębi z `setSheet` zamieniona na tolerancję, 0 bez porównania. */
   private awareViews(): SheetViewRecord[] {
-    return this.sheetViewRecords.map((view) => ({ ...view, depth: this.depthAware && view.depth ? this.depthTolerance : 0 }));
+    const from = this.profileFrom;
+    return this.sheetViewRecords.map((view) => ({
+      ...view,
+      enabled: view.fadeY && !this.headProfiles ? 0 : view.enabled,
+      depth: this.depthAware && view.depth ? this.depthTolerance : 0,
+      ...(view.fadeY && from !== null && { fadeY: [from - (view.fadeY[1] - view.fadeY[0]) / 2, from + (view.fadeY[1] - view.fadeY[0]) / 2] as [number, number] }),
+    }));
+  }
+
+  setHeadProfiles(enabled: boolean): void {
+    this.headProfiles = enabled;
+    if (!this.sheetLoaded) return;
+    this.writeSheetViews(this.awareViews());
+    this.sheetDirty = true;
+  }
+
+  /** Dolny zasięg boków głowy: środek przejścia `fadeY` w Y modelu, null wraca do arkusza. `setSheet` go zeruje. */
+  setProfileFrom(y: number | null): void {
+    this.profileFrom = y;
+    if (!this.sheetLoaded) return;
+    this.writeSheetViews(this.awareViews());
+    this.sheetDirty = true;
   }
 
   /** Przekształcenie tekstury celu do barw rzutów z ostatniego przeliczenia (pomiar w testach). */

@@ -139,6 +139,7 @@ type ParamsRecord = {
   tunnelRadius: number;
   faceBias: number;
   noHold: number;
+  mudRes: number;
 };
 
 export async function createEngine() {
@@ -212,6 +213,7 @@ export async function createEngine() {
     tunnelRadius: 0,
     faceBias: 0,
     noHold: 0,
+    mudRes: 0,
   };
   const writeParams = () => resources.params.write(params);
   writeParams();
@@ -225,6 +227,7 @@ export async function createEngine() {
   let wrap = true;
   /** Owijanie odwzorowaniem offsetu (`mapGoal`, `mapStep`) zamiast dynamiki (naciąg, ssanie). */
   let map = false;
+  let strain = false;
   let membrane = false;
   /** Flipy wzdłuż grani po owijaniu (`proposeCrease`), przed upraszczaniem. */
   let crease = false;
@@ -251,6 +254,9 @@ export async function createEngine() {
   /** Zamykanie tuneli po zbudowaniu powietrza błotka: promień K w komórkach (przeloty węższe niż ok. 2K komórek), 0 wyłącza. */
   let tunnel = 0;
   let minFeature = 0;
+  // wideMask przechowuje decyzję dla każdego trójkąta niezależnie od LOD.
+  let filteredRadius = 0;
+  let savedMudKey: string | null = null;
   /** Kratka wokół modelu z [-1, 1]³: skin i 4 komórki zapasu z każdej strony. */
   const gridFor = (res: number) => {
     const h = (2 + 2 * SKIN) / (res - 8);
@@ -285,6 +291,8 @@ export async function createEngine() {
     writeParams,
 
     loadTarget(mesh: TargetMesh): void {
+      savedMudKey = null;
+      filteredRadius = 0;
       const verts = mesh.positions.length / 3;
       const tris = mesh.indices.length / 3;
       if (verts > LIMITS.MAX_TARGET_VERTS || tris > LIMITS.MAX_TARGET_TRIS) {
@@ -305,6 +313,7 @@ export async function createEngine() {
      * wczytaniu modelu w ANALYSIS_RES. Folia w dowolnej rozdzielczości czyta już gotowe wyniki.
      */
     async analyzeTarget(): Promise<TargetAnalysis> {
+      savedMudKey = null;
       // Widoczność i symetria zależą tylko od celu: bez płaszczyzny odcięcia.
       params.minFeature = 0;
       const h = setGrid(ANALYSIS_RES, null);
@@ -344,13 +353,23 @@ export async function createEngine() {
     /**
      * Błotko wokół celu i siatka folii z niego (Surface Nets), razem z jej polem i objętością.
      */
-    async buildFoil(res: number, onStage?: (label: string) => void): Promise<FoilStats> {
+    async buildFoil(res: number, onStage?: (label: string) => void, fixedMudRes?: number): Promise<FoilStats> {
+      const mudRes = fixedMudRes ?? res;
+      if (!Number.isInteger(mudRes) || mudRes < res || mudRes > LIMITS.MAX_GRID_RES) throw new RangeError("Invalid mud resolution");
       const plane = cutPlane(res);
       params.minFeature = minFeature;
-      const h = setGrid(res, plane);
-      const cells = Math.ceil(res / CELL_GROUP);
-      const lines = Math.ceil(res / LINE_GROUP);
-      const grid = { workgroups: [cells, cells, cells] } as const;
+      params.mudRes = mudRes;
+      const reduce = mudRes > res;
+      const currentMudKey = () => JSON.stringify([mudRes, mudMode, plane, lid, tunnel, minFeature, params.visibilityThreshold, narrowLines, params.carveDepth, smoothRounds]);
+      const mudKey = currentMudKey();
+      const cached = reduce && savedMudKey === mudKey;
+      const h = gridFor(res).h;
+      const lines = Math.ceil(mudRes / LINE_GROUP);
+      const dispatchGrid = (size: number) => {
+        const cells = Math.ceil(size / CELL_GROUP);
+        return { workgroups: [cells, cells, cells] } as const;
+      };
+      let grid = dispatchGrid(mudRes);
       // Budowa idzie etapami: każdy to osobny submit i czekanie na kolejkę, a długie pętle idą kawałkami. Pierwsza
       // runda pętli idzie sama i jest mierzona, kolejne kawałki mają tyle rund, żeby submit trwał ok. SUBMIT_MS: koszt
       // rundy zależy od res i gęstości celu (owijanie przy niskiej res na celu z milionami trójkątów to sekundy). Między
@@ -424,7 +443,7 @@ export async function createEngine() {
       };
       // Zamykanie tuneli po floodzie albo rzeźbieniu: głębokość powietrza, flood rdzenia, zasięg i odrost warstwami po ośmiu podkratkach.
       const closeTunnels = async (label: string) => {
-        const half = Math.ceil(Math.ceil(res / 2) / CELL_GROUP);
+        const half = Math.ceil(Math.ceil(mudRes / 2) / CELL_GROUP);
         await stage(`${label}: tunnels`, (pass) => {
           pass.run(programs.depthAir, grid);
           for (let k = 0; k < tunnel; k++) pass.run(programs.erodeAir, grid);
@@ -501,7 +520,9 @@ export async function createEngine() {
         pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
       };
       const wrapping = async () => {
+        const constrain = map && strain;
         await stage("wrapping", (pass) => {
+          if (constrain) pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
           pass.run(programs.wrapStart, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
           // Offset kontaktu: bazowy albo z wygładzonej skali długości krawędzi (`params.pullEdge`).
           pass.run(programs.edgeScale, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
@@ -513,10 +534,13 @@ export async function createEngine() {
           pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
           pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
         });
-        // Odwzorowanie offsetu: rundy celu, kroku z kontrolą wachlarza i kontaktu cięciw, bez naciągu i ssania.
+        // Odwzorowanie offsetu z opcjonalnym więzem długości przed kontrolą wachlarza.
         if (map) {
           await rounds("wrapping", MAP_ROUNDS, (pass) => {
+            // Cel poza zasięgiem kubełków celu (przy res < 64), potem dokładny w zasięgu.
+            pass.run(programs.farGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             pass.run(programs.mapGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            if (constrain) pass.run(programs.mapStrain, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             if (membrane && mudMode === "views") {
               const vertices = { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) };
               pass.run(programs.foilNormals, vertices);
@@ -548,25 +572,23 @@ export async function createEngine() {
         });
       };
 
-      if (params.minFeature > 0) await stage("filtering small features", (pass) => {
-        const triangles = { workgroups: wideWorkgroups(params.targetTriCount) };
-        pass.run(programs.clearFeatureArea, grid);
-        pass.run(programs.splatFeatureArea, triangles);
-        pass.run(programs.filterFeatures, triangles);
-      });
-      await stage("distance field", (pass) => {
+      const distanceField = (forMud: boolean, forFoil: boolean) => stage("distance field", (pass) => {
         pass.run(programs.clearGrid, grid);
         pass.run(programs.splatDistance, { workgroups: wideWorkgroups(params.targetTriCount) });
         // Najbliższy trójkąt celu w komórkach pasa: czyta go wypełnianie zakrytego i renderer folii
         // (wygląd celu pod folią).
-        pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
-        // Kubełki celu: dokładny najbliższy punkt dla owijania.
-        const targetBins = Math.ceil(targetBinRes(res) / CELL_GROUP);
-        pass.run(programs.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] });
-        pass.run(programs.countTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
-        pass.run(programs.scanTargetBins, { workgroups: [1, 1, 1] });
-        pass.run(programs.fillTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
-        if (analyzed && params.visibilityThreshold > 0) {
+        if (forFoil || (analyzed && params.visibilityThreshold > 0)) {
+          pass.run(programs.splatNearest, { workgroups: wideWorkgroups(params.targetTriCount) });
+        }
+        if (forFoil) {
+          // Kubełki celu: dokładny najbliższy punkt dla owijania.
+          const targetBins = Math.ceil(targetBinRes(res) / CELL_GROUP);
+          pass.run(programs.clearTargetBins, { workgroups: [targetBins, targetBins, targetBins] });
+          pass.run(programs.countTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
+          pass.run(programs.scanTargetBins, { workgroups: [1, 1, 1] });
+          pass.run(programs.fillTargetBins, { workgroups: wideWorkgroups(params.targetTriCount) });
+        }
+        if (forMud && analyzed && params.visibilityThreshold > 0) {
           // Wypełnianie zakrytego: jump flooding roznosi najbliższą komórkę celu na całą kratkę,
           // a komórka z zakrytym najbliższym trójkątem we wnęce staje się błotkiem.
           pass.run(programs.seedNearTarget, grid);
@@ -579,7 +601,43 @@ export async function createEngine() {
           pass.run(programs.markHidden, grid);
         }
       });
-      await carveMud();
+      if (!cached) {
+        savedMudKey = null;
+        if (params.minFeature > 0 && filteredRadius !== params.minFeature) {
+          // Na grubej kratce pole płata głowy zasłania nitkę w tej samej komórce.
+          setGrid(ANALYSIS_RES, null);
+          filteredRadius = 0;
+          await stage("filtering small features", (pass) => {
+            const triangles = { workgroups: wideWorkgroups(params.targetTriCount) };
+            pass.run(programs.clearFeatureArea, dispatchGrid(ANALYSIS_RES));
+            pass.run(programs.splatFeatureArea, triangles);
+            pass.run(programs.filterFeatures, triangles);
+          });
+          filteredRadius = params.minFeature;
+        }
+        setGrid(mudRes, plane);
+        await distanceField(true, !reduce);
+        await carveMud();
+        if (fixedMudRes !== undefined && currentMudKey() === mudKey) {
+          await stage("saving mud", (pass) => pass.run(programs.saveMud, grid));
+          savedMudKey = mudKey;
+        }
+      }
+      if (reduce) {
+        grid = dispatchGrid(res);
+        setGrid(res, plane);
+        await distanceField(false, true);
+        await stage(cached ? "reducing cached mud" : "reducing mud", (pass) => {
+          pass.run(programs.reduceMud, grid);
+          pass.run(programs.cutAir, grid);
+          // Redukcja może utworzyć nowe szachownice na ścianach kostek.
+          for (let k = 0; k < REPAIR_PASSES; k++) {
+            pass.run(programs.repairMud, grid);
+            pass.run(programs.dropAir, grid);
+            pass.run(programs.cutAir, grid);
+          }
+        });
+      }
       await stage("surface", (pass) => {
         pass.run(programs.clearMesh, { items: 1 });
         pass.run(programs.seedAdapt, grid);
@@ -839,8 +897,9 @@ export async function createEngine() {
       tunnel = Math.min(Math.max(0, Math.round(radius)), TUNNEL_MAX_RADIUS);
     },
 
-    setMinFeature(radius: number): void {
-      minFeature = radius > 0 ? Math.min(8, Math.max(3, Math.round(radius))) : 0;
+    /** Promień pomiaru pola w procentach rozmiaru celu na stałej kratce analizy. */
+    setMinFeature(percent: number): void {
+      minFeature = percent > 0 ? Math.max(2, Math.ceil(Math.min(percent, 5) * (ANALYSIS_RES - 8) / 100)) : 0;
     },
 
     /** Płaszczyzna, którą zbuduje `buildFoil(res)`, do podglądu. */
@@ -884,6 +943,10 @@ export async function createEngine() {
     /** Owijanie odwzorowaniem offsetu zamiast dynamiki od następnego `buildFoil`. */
     setMap(value: boolean): void {
       map = value;
+    },
+
+    setStrain(value: boolean): void {
+      strain = value;
     },
 
     setMembrane(value: boolean): void {

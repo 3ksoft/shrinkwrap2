@@ -1,26 +1,40 @@
 // Kubełki celu: dokładny najbliższy punkt celu w zasięgu `targetBinReach()`.
 
-/**
- * Najbliższy punkt celu (xyz) i odległość od niego (w), dokładnie, gdy cel jest bliżej niż `targetBinReach()`:
- * lista pojedynczego kubełka punktu zawiera wtedy najbliższy trójkąt. Dalej w < 0.
- */
+/** Zasięg jest mniejszy od boku kubełka, więc wystarczy jedna warstwa sąsiadów.
+ * Zaczynamy od własnego kubełka. Kolejne pomijamy, gdy nawet najbliższy
+ * punkt ich prostopadłościanu nie poprawi wyniku. */
 fn nearestOnTarget(v: vec3f) -> vec4f {
     let g = targetBinCoord(v);
-    if (any(g < vec3<i32>(0)) || any(g >= vec3<i32>(i32(targetBinRes())))) { return vec4f(v, -1.0); }
-    let bin = targetBinIndex(vec3<u32>(g));
-    var best = vec4f(v, targetBinReach());
-    var found = false;
-    for (var s = targetBinStart[bin]; s < targetBinStart[bin + 1u]; s++) {
+    let n = i32(targetBinRes());
+    if (any(g < vec3i(0)) || any(g >= vec3i(n))) { return vec4f(v, -1.0); }
+    let size = targetBinSize();
+    let local = (v - params.origin) - vec3f(g) * size;
+    let side = select(vec3i(-1), vec3i(1), local > vec3f(0.5 * size));
+    var best = vec4f(v, -1.0);
+    var limit = targetBinReach();
+    for (var k = 0u; k < 27u; k++) {
+      // Na każdej osi kolejno własny, bliższy i dalszy sąsiad.
+      let digit = vec3i(i32(k % 3u), i32((k / 3u) % 3u), i32(k / 9u));
+      let delta = select(digit, vec3i(-1), digit == vec3i(2)) * side;
+      let cell = g + delta;
+      if (any(cell < vec3i(0)) || any(cell >= vec3i(n))) { continue; }
+      let p = local - vec3f(delta) * size;
+      let gap = p - clamp(p, vec3f(0.0), vec3f(size));
+      if (length(gap) > limit + 1e-6) { continue; }
+      let bin = targetBinIndex(vec3u(cell));
+      let end = min(targetBinStart[bin + 1u], arrayLength(&targetBinTris));
+      for (var s = targetBinStart[bin]; s < end; s++) {
         let tri = unpack_target_tri(targetTris[targetBinTris[s]]);
         let a = unpack_target_vertex(targetVerts[tri.a]);
         let b = unpack_target_vertex(targetVerts[tri.b]);
         let c = unpack_target_vertex(targetVerts[tri.c]);
         let q = closestPointOnTriangle(v, vec3f(a.x, a.y, a.z), vec3f(b.x, b.y, b.z), vec3f(c.x, c.y, c.z));
         let d = distance(v, q);
-        if (d <= best.w) {
+        if (d <= limit) {
             best = vec4f(q, d);
-            found = true;
+            limit = d;
         }
+      }
     }
-    return select(vec4f(v, -1.0), best, found);
+    return best;
 }

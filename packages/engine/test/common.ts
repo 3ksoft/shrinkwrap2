@@ -74,7 +74,7 @@ export async function buildMud(
   mesh: Mesh,
   res: number,
   skin: number,
-  { minFeature = 0, repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut, pullOffset = PULL_OFFSET, pullEdge = 0, tunnel = 0 }: { minFeature?: number; pullOffset?: number; pullEdge?: number; repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number; lid?: boolean }; tunnel?: number } = {},
+  { minFeature = 0, noHold = false, repair = true, hidden, mud = "flood", adaptTolerance = ADAPT_TOLERANCE, carveDepth = CARVE_DEPTH, smooth = CARVE_SMOOTH, grid, cut, pullOffset = PULL_OFFSET, pullEdge = 0, tunnel = 0 }: { minFeature?: number; noHold?: boolean; pullOffset?: number; pullEdge?: number; repair?: boolean; hidden?: number; mud?: "flood" | "views"; adaptTolerance?: number; carveDepth?: number; smooth?: number; grid?: { h: number; origin: number }; cut?: { normal: Vec3; offset: number; lid?: boolean }; tunnel?: number } = {},
 ): Promise<{ rounds: number; passes: number; repairs: number; h: number; origin: number }> {
   device.queue.writeBuffer(r.targetVerts.gpu, 0, new Float32Array(mesh.verts.flat()));
   device.queue.writeBuffer(r.targetTris.gpu, 0, new Uint32Array(mesh.tris.flat()));
@@ -109,6 +109,8 @@ export async function buildMud(
     cutLid: cut?.lid && mud === "flood" ? 1 : 0,
     digLid: cut?.lid && mud === "views" ? 1 : 0,
     tunnelRadius: tunnel,
+    noHold: noHold ? 1 : 0,
+    mudRes: res,
   });
 
   const cells = Math.ceil(res / CELL_GROUP);
@@ -452,7 +454,7 @@ export const wrapStartPasses = (): [string, PassBody][] => [
 ];
 
 /**
- * Dociąganie odwzorowaniem offsetu: rundy celu (`mapGoal`, offset od dokładnego najbliższego punktu celu) i kroku z
+ * Dociąganie odwzorowaniem offsetu: rundy celu (`farGoal` poza zasięgiem kubełków celu, `mapGoal`, offset od dokładnego najbliższego punktu celu) i kroku z
  * kontrolą wachlarza (`mapStep`, krok 1…⅛ bez odwrócenia i igły), `commitRelax`, kontakt cięciw (`chordFoil`, `pushFoil`).
  */
 export const mapPasses = (): [string, PassBody][] => [
@@ -460,6 +462,7 @@ export const mapPasses = (): [string, PassBody][] => [
   ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
   ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
   ...Array.from({ length: MAP_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["farGoal", (pass) => pass.run(p.farGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
     ["mapGoal", (pass) => pass.run(p.mapGoal, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
     ["mapStep", (pass) => pass.run(p.mapStep, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
     ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],

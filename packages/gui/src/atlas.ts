@@ -28,19 +28,22 @@ const MERGE_ROUNDS = 3;
 let modulePromise: Promise<XAtlasModule> | null = null;
 const xatlasModule = () => (modulePromise ??= import("xatlas-wasm").then(({ default: create }) => create()));
 
-/** Atlas folii o boku najwyżej `resolution` tekseli; normalne wierzchołków z siatki przed rozcięciem. */
-export async function unwrapFoil(mesh: FoilMesh, resolution: number): Promise<AtlasMesh> {
+/** Atlas folii o boku najwyżej `resolution` tekseli; normalne wierzchołków z siatki przed rozcięciem. `stage` dostaje nazwę etapu przed jego startem. */
+export async function unwrapFoil(mesh: FoilMesh, resolution: number, stage: (label: string) => void = () => {}): Promise<AtlasMesh> {
   const normals = vertexNormals(mesh);
   const module = await xatlasModule();
+  stage("charts");
   const charting = computeCharting(module, mesh);
+  stage(`merging ${charting.trisOf.size} charts`);
   mergeSmallCharts(charting, mesh.positions);
   const { uvs: chartUvs, indices: chartIndices, source } = chartedUvMesh(charting);
   const atlas = module.createAtlas();
   try {
+    stage(`packing ${charting.trisOf.size} charts`);
     const error = atlas.addUvMesh({ uvs: chartUvs, indices: chartIndices });
     if (error !== module.AddMeshError.Success) throw new Error(`xatlas: ${module.addMeshErrorString(error)}`);
     atlas.computeCharts();
-    packDensest(atlas, resolution, uvMeshArea(chartUvs, chartIndices));
+    packDensest(atlas, resolution, uvMeshArea(chartUvs, chartIndices), stage);
     const out = atlas.getMesh(0);
     if (!(atlas.width > 0 && atlas.height > 0)) throw new Error("xatlas zwrócił pusty atlas");
     const n = out.vertexCount;
@@ -58,6 +61,24 @@ export async function unwrapFoil(mesh: FoilMesh, resolution: number): Promise<At
   } finally {
     atlas.destroy();
   }
+}
+
+/** `unwrapFoil` w osobnym wątku (`atlasWorker.ts`): strona zostaje responsywna, etapy przychodzą przez `stage`. */
+export function unwrapFoilInWorker(mesh: FoilMesh, resolution: number, stage: (label: string) => void = () => {}): Promise<AtlasMesh> {
+  const worker = new Worker(new URL("./atlasWorker.ts", import.meta.url), { type: "module" });
+  return new Promise<AtlasMesh>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<{ stage: string } | { atlas: AtlasMesh } | { error: string }>) => {
+      if ("stage" in data) return stage(data.stage);
+      worker.terminate();
+      if ("atlas" in data) resolve(data.atlas);
+      else reject(new Error(data.error));
+    };
+    worker.onerror = (event) => {
+      worker.terminate();
+      reject(new Error(event.message || "UV atlas worker failed"));
+    };
+    worker.postMessage({ mesh, resolution });
+  });
 }
 
 /** Wyspy pierwszego przebiegu: UV każdej wyspy w jednej skali \`texelsPerUnit\`. */
@@ -309,8 +330,10 @@ function uvMeshArea(uvs: Float32Array, indices: Uint32Array) {
  * Największe `texelsPerUnit`, przy którym wszystkie wyspy mieszczą się w jednym atlasie. Packer nie jest monotoniczny,
  * więc bisekcja kończy na ostatniej wartości, która faktycznie się zmieściła.
  */
-function packDensest(atlas: XAtlas, resolution: number, chartArea: number) {
+function packDensest(atlas: XAtlas, resolution: number, chartArea: number, stage: (label: string) => void) {
+  let packs = 0;
   const fits = (texelsPerUnit: number) => {
+    stage(`packing, try ${++packs}`);
     atlas.packCharts({ resolution, texelsPerUnit, padding: 2, bilinear: true, blockAlign: false, rotateCharts: true, rotateChartsToAxis: true });
     return atlas.atlasCount <= 1;
   };

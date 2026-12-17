@@ -94,7 +94,7 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
   });
   const dist = engine.buffer(engine.type("au32"), { label: BUFFER_LABELS.dist, count: cells });
   const air = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.air, count: cells });
-  // Przed markWide bufor mieści maskę trójkątów do budowy pola i kubełków.
+  // Maska trójkątów do budowy obu pól i kubełków, przechowywana razem z błotkiem.
   const wideMask = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.wideMask, count: Math.max(cells, LIMITS.MAX_TARGET_TRIS) });
   const airNext = engine.buffer(engine.type("u32"), { label: BUFFER_LABELS.airNext, count: cells });
   const partials = engine.buffer(engine.type("f32"), {
@@ -307,6 +307,9 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     smoothAir: program("smoothAir", { params: uniform(params), dist, skin: read(skin), air: read(air), airNext }, { size: cell, includes: ["grid", "carve"] }),
     commitAir: program("commitAir", { params: uniform(params), airNext: read(airNext), air }, { size: cell, includes: ["grid"] }),
     dropAir: program("dropAir", { params: uniform(params), dist, skin: read(skin), air }, { size: cell, includes: ["grid"] }),
+    // Po markHidden obie tablice jump flood są wolne. nearB przechowuje błotko między budowami LOD.
+    saveMud: program("saveMud", { params: uniform(params), air: read(air), fineAir: nearB }, { size: cell, includes: ["grid"] }),
+    reduceMud: program("reduceMud", { params: uniform(params), fineAir: read(nearB), dist, skin: read(skin), air }, { size: cell, includes: ["grid"] }),
     cutAir: program("cutAir", { params: uniform(params), air }, { size: cell, includes: ["grid"] }),
     // Zamykanie tuneli: głębokość i zasięg powietrza w `airNext` (wygładzanie po liniach już go wtedy nie używa).
     depthAir: program("depthAir", { params: uniform(params), air: read(air), airDepth: airNext }, { size: cell, includes: ["grid"] }),
@@ -367,17 +370,18 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       includes: ["grid", "dead", "mirror"],
     }),
     finishMirror: program("finishMirror", { counts, compactCounts: read(compactCounts) }),
-    markWide: program("markWide", { params: uniform(params), dist, skin: read(skin), wideMask }, { size: cell, includes: ["grid", "carve"] }),
+    // nearA jako maska korytarzy, żeby zachować keepTri do splatu na kratce folii.
+    markWide: program("markWide", { params: uniform(params), dist, skin: read(skin), wideMask: nearA }, { size: cell, includes: ["grid", "carve"] }),
     carveView: program("carveView", {
       params: uniform(params),
       carvePass: dynamic(carvePass, CARVE_BYTES),
-      wideMask: read(wideMask),
+      wideMask: read(nearA),
       air,
     }, { size: cell, includes: ["grid", "carveLines"] }),
     carveShallow: program("carveShallow", {
       params: uniform(params),
       carvePass: dynamic(carvePass, CARVE_BYTES),
-      wideMask: read(wideMask),
+      wideMask: read(nearA),
       air,
     }, { size: cell, includes: ["grid", "carveLines"] }),
     widenAir: program("widenAir", {
@@ -944,6 +948,17 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       tris: read(tris),
       wrapVerts,
     }, { params: wideParams }),
+    farGoal: program("farGoal", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      nearTri,
+      targetVerts: read(targetVerts),
+      targetTris: read(targetTris),
+      dist,
+      wrapVerts,
+      pullDir,
+    }, { params: wideParams, includes: ["geometry", "grid", "pull", "targetBins"] }),
     mapGoal: program("mapGoal", {
       params: uniform(params),
       counts,
@@ -955,6 +970,16 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       wrapVerts,
       pullDir,
     }, { params: wideParams, includes: ["geometry", "grid", "targetBins", "targetNear"] }),
+    mapStrain: program("mapStrain", {
+      params: uniform(params),
+      counts,
+      verts: read(verts),
+      edges: read(edges),
+      vertEdges: read(vertEdges),
+      adjacency: read(adjacency),
+      wrapVerts: read(wrapVerts),
+      pullDir,
+    }, { params: wideParams, includes: ["grid"] }),
     membraneGoal: program("membraneGoal", {
       params: uniform(params),
       counts,

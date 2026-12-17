@@ -63,6 +63,7 @@ export const $ = scope({
     faceBias: "f32",
     digLid: "u32",
     noHold: "u32",
+    mudRes: "u32",
   },
 
   Counts: {
@@ -199,6 +200,7 @@ export const $ = scope({
     dist: "f32",
     offset: "f32",
     scale: "f32",
+    freeReach: "f32",
   },
 
   WrapPush: {
@@ -237,6 +239,7 @@ export const $ = scope({
     up: "vec3f",
     depth: "f32",
     distance: "f32",
+    fadeY: "vec2f",
   },
 
   SheetFit: {
