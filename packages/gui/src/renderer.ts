@@ -234,9 +234,14 @@ fn targetViewPoint(v: u32, p: vec3f) -> vec3f {
     return vec3f(dot(p, axes[0]), -dot(p, axes[1]), dot(p, axes[2])) / ${2 * SHEET_EXTENT} + 0.5;
 }`;
 
+/**
+ * Dwuliniowo po czterech tekselach wokół punktu, każdy z własnym testem głębokości: teksel poza zakresem wypada z wag,
+ * więc barwa nie przecieka przez skok głębokości, a granica zasięgu kamery przechodzi płynnie. Waga kamery to cos⁴ razy
+ * udział przyjętych tekseli.
+ */
 const TARGET_PROJECTED = /* wgsl */ `
 fn targetProjected(world: vec3f, normal: vec3f) -> vec4f {
-    let size = vec2i(textureDimensions(targetViewUv).xy);
+    let size = vec2i(textureDimensions(targetViewColor).xy);
     var sum = vec3f(0.0);
     var weight = 0.0;
     for (var v = 0u; v < ${TARGET_VIEWS}u; v++) {
@@ -244,19 +249,98 @@ fn targetProjected(world: vec3f, normal: vec3f) -> vec4f {
         if (c < ${TARGET_VIEW_FACING}) { continue; }
         let q = targetViewPoint(v, world);
         if (any(q.xy < vec2f(0.0)) || any(q.xy >= vec2f(1.0))) { continue; }
-        let pixel = min(vec2i(q.xy * vec2f(size)), size - vec2i(1));
-        let seen = textureLoad(targetViewDepth, pixel, i32(v), 0);
-        if (seen >= 1.0) { continue; }
-        let dz = (q.z - seen) * ${2 * SHEET_EXTENT} / params.h;
-        if (dz > ${TARGET_VIEW_BEHIND} || dz < -${TARGET_VIEW_AHEAD}) { continue; }
-        let rgb = textureLoad(targetViewUv, pixel, i32(v), 0).rgb;
+        let f = q.xy * vec2f(size) - 0.5;
+        let t = f - floor(f);
+        let base = vec2i(floor(f));
         let w = c * c * c * c;
-        sum += w * rgb;
-        weight += w;
+        for (var k = 0u; k < 4u; k++) {
+            let o = vec2u(k & 1u, k >> 1u);
+            let pixel = clamp(base + vec2i(o), vec2i(0), size - vec2i(1));
+            let seen = textureLoad(targetViewDepth, pixel, i32(v), 0);
+            if (seen >= 1.0) { continue; }
+            let dz = (q.z - seen) * ${2 * SHEET_EXTENT} / params.h;
+            if (dz > ${TARGET_VIEW_BEHIND} || dz < -${TARGET_VIEW_AHEAD}) { continue; }
+            let b = select(1.0 - t.x, t.x, o.x == 1u) * select(1.0 - t.y, t.y, o.y == 1u);
+            sum += w * b * textureLoad(targetViewColor, pixel, i32(v), 0).rgb;
+            weight += w * b;
+        }
     }
     if (weight == 0.0) { return targetTexel(world); }
     return vec4f(sum / weight, 1.0);
 }`;
+
+/**
+ * Odplamianie map celu po narysowaniu (\`targetViewRaw\` → \`targetViewColor\`). Teksel mapy to jeden trójkąt celu w środku
+ * teksela, więc gęsty cel zostawia pojedyncze teksele innej barwy: prześwit przez dziurę w powłoce (włosy, kołnierz) albo
+ * odstający kolor wierzchołka. Sąsiad jest na tej samej powierzchni, gdy jego głębokość różni się o mniej niż
+ * TARGET_VIEW_SURFACE tekseli. Teksel z co najwyżej jednym takim sąsiadem (dziura, odstający punkt) bierze średnią barwę
+ * sąsiadów leżących przy medianie ich głębokości. Pozostałe są przycinane na kanał do zakresu sąsiadów z tej samej
+ * powierzchni bez skrajnych: drugi od dołu i drugi od góry przy co najmniej 5 sąsiadach, inaczej najmniejszy i największy.
+ * Pojedyncza plamka i para znikają, linia szerokości teksela (dwóch sąsiadów wzdłuż niej) i granica barw zostają.
+ */
+const TARGET_VIEW_SURFACE = 4;
+const TARGET_VIEW_FILTER_GROUP = 8;
+const TARGET_VIEW_FILTER = /* wgsl */ `
+let size = vec2i(${TARGET_VIEW_SIZE});
+let p = vec2i(gid.xy);
+let layer = i32(gid.z);
+if (any(p >= size)) { return; }
+let raw = textureLoad(targetViewRaw, p, layer, 0);
+let own = textureLoad(targetViewDepth, p, layer, 0);
+if (own >= 1.0) {
+    textureStore(targetViewColor, p, layer, raw);
+    return;
+}
+let tolerance = ${TARGET_VIEW_SURFACE}.0 / ${TARGET_VIEW_SIZE}.0;
+var depths: array<f32, 8>;
+var colors: array<vec3f, 8>;
+var count = 0u;
+var same = 0u;
+var lo = array<vec3f, 2>(vec3f(2.0), vec3f(2.0));
+var hi = array<vec3f, 2>(vec3f(-1.0), vec3f(-1.0));
+for (var k = 0u; k < 9u; k++) {
+    if (k == 4u) { continue; }
+    let q = p + vec2i(i32(k % 3u) - 1, i32(k / 3u) - 1);
+    if (any(q < vec2i(0)) || any(q >= size)) { continue; }
+    let d = textureLoad(targetViewDepth, q, layer, 0);
+    if (d >= 1.0) { continue; }
+    let rgb = textureLoad(targetViewRaw, q, layer, 0).rgb;
+    depths[count] = d;
+    colors[count] = rgb;
+    count++;
+    if (abs(d - own) < tolerance) {
+        same++;
+        lo[1] = min(lo[1], max(lo[0], rgb));
+        lo[0] = min(lo[0], rgb);
+        hi[1] = max(hi[1], min(hi[0], rgb));
+        hi[0] = max(hi[0], rgb);
+    }
+}
+if (same <= 1u) {
+    // Mediana głębokości sąsiadów: teksel o randze ⌊count / 2⌋.
+    var middle = own;
+    for (var i = 0u; i < count; i++) {
+        var below = 0u;
+        var equal = 0u;
+        for (var j = 0u; j < count; j++) {
+            below += select(0u, 1u, depths[j] < depths[i]);
+            equal += select(0u, 1u, depths[j] == depths[i]);
+        }
+        if (below <= count / 2u && count / 2u < below + equal) { middle = depths[i]; }
+    }
+    var sum = vec3f(0.0);
+    var members = 0.0;
+    for (var i = 0u; i < count; i++) {
+        if (abs(depths[i] - middle) < tolerance) {
+            sum += colors[i];
+            members += 1.0;
+        }
+    }
+    textureStore(targetViewColor, p, layer, select(raw, vec4f(sum / max(members, 1.0), raw.a), members >= 2.0));
+    return;
+}
+let rank = select(0u, 1u, same >= 5u);
+textureStore(targetViewColor, p, layer, vec4f(clamp(raw.rgb, lo[rank], hi[rank]), raw.a));`;
 
 const TARGET_VIEW_VERTEX = /* wgsl */ `
 let tri = unpack_target_tri(targetTris[vertexIndex / 3u]);
@@ -1302,7 +1386,12 @@ export class Renderer {
     private readonly surface: {
       data: ReturnType<Sandblaster<typeof $.t>["buffer"]>;
       texture: ReturnType<Sandblaster<typeof $.t>["texture"]>;
-      views: { program: ReturnType<Sandblaster<typeof $.t>["render"]>; depth: ReturnType<Sandblaster<typeof $.t>["texture"]>; uv: ReturnType<Sandblaster<typeof $.t>["texture"]> };
+      views: {
+        program: ReturnType<Sandblaster<typeof $.t>["render"]>;
+        filter: ReturnType<Sandblaster<typeof $.t>["compute"]>;
+        depth: ReturnType<Sandblaster<typeof $.t>["texture"]>;
+        raw: ReturnType<Sandblaster<typeof $.t>["texture"]>;
+      };
     },
     private readonly baking: {
       program: ReturnType<Sandblaster<typeof $.t>["render"]>;
@@ -1417,18 +1506,34 @@ export class Renderer {
       depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
     });
 
-    // Mapy głębokości i UV celu z kamer wzdłuż osi (`targetProjected`), rysowane przy wgraniu tekstury celu.
+    // Mapy głębokości i koloru celu z kamer wzdłuż osi (`targetProjected`), rysowane przy wgraniu tekstury celu; kolor
+    // po odplamianiu (`TARGET_VIEW_FILTER`) w `targetViewColor`.
     const targetViewDepth = engine.texture({
       label: "targetViewDepth",
       size: [TARGET_VIEW_SIZE, TARGET_VIEW_SIZE, TARGET_VIEWS],
       format: "depth32float",
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
     });
-    const targetViewUv = engine.texture({
-      label: "targetViewUv",
+    const targetViewRaw = engine.texture({
+      label: "targetViewRaw",
       size: [TARGET_VIEW_SIZE, TARGET_VIEW_SIZE, TARGET_VIEWS],
       format: "rgba8unorm",
       usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const targetViewColor = engine.texture({
+      label: "targetViewColor",
+      size: [TARGET_VIEW_SIZE, TARGET_VIEW_SIZE, TARGET_VIEWS],
+      format: "rgba8unorm",
+      usage: 0,
+    });
+    const targetViewFilter = engine.compute({
+      label: "targetViewFilter",
+      resources: {
+        targetViewDepth: { resource: targetViewDepth, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
+        targetViewRaw: { resource: targetViewRaw, texture: { sampleType: "float", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
+        targetViewColor: { resource: targetViewColor, texture: { storageTexture: { access: "write-only", format: "rgba8unorm", viewDimension: "2d-array" } }, view: { dimension: "2d-array" } },
+      },
+      compute: { entryPoint: "targetViewFilter", params: engine.type({ gid: "global_invocation_id" }), workgroupSize: [TARGET_VIEW_FILTER_GROUP, TARGET_VIEW_FILTER_GROUP, 1], code: TARGET_VIEW_FILTER },
     });
     const targetViewVaryings = engine.type({ position: "builtin_position", color: "location3_vec3f", uv: "location4_vec2f" });
     const targetViewProgram = engine.render({
@@ -1463,7 +1568,7 @@ export class Renderer {
       baseColor,
       baseSampler,
       targetViewDepth: { resource: targetViewDepth, texture: { sampleType: "depth", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
-      targetViewUv: { resource: targetViewUv, texture: { sampleType: "float", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
+      targetViewColor: { resource: targetViewColor, texture: { sampleType: "float", viewDimension: "2d-array" }, view: { dimension: "2d-array" } },
     } as const;
     const sheetFit = engine.buffer(engine.type("SheetFit"), { label: "sheetFit", readback: true });
     // Proste głębi obrazu na kafel: (a, b, rozrzut, w), w = 1 dopasowany, > 1 wypełniony od sąsiadów, 0 pusty.
@@ -1778,7 +1883,7 @@ export class Renderer {
     }
     context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
     const baking = { program: bake, verts: bakeVerts, indices: bakeIndices };
-    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { data: targetData, texture: baseColor, views: { program: targetViewProgram, depth: targetViewDepth, uv: targetViewUv } }, baking, previewProgram);
+    const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { data: targetData, texture: baseColor, views: { program: targetViewProgram, filter: targetViewFilter, depth: targetViewDepth, raw: targetViewRaw } }, baking, previewProgram);
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
     return renderer;
   }
@@ -2048,7 +2153,7 @@ export class Renderer {
         for (let v = 0; v < TARGET_VIEWS; v++) {
           encoder.render(
             {
-              colorAttachments: [{ view: views.uv.createView({ dimension: "2d", baseArrayLayer: v, arrayLayerCount: 1 }), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
+              colorAttachments: [{ view: views.raw.createView({ dimension: "2d", baseArrayLayer: v, arrayLayerCount: 1 }), clearValue: { r: 0, g: 0, b: 0, a: 0 }, loadOp: "clear", storeOp: "store" }],
               depthStencilAttachment: {
                 view: views.depth.createView({ dimension: "2d", baseArrayLayer: v, arrayLayerCount: 1 }),
                 depthClearValue: 1,
@@ -2062,6 +2167,8 @@ export class Renderer {
             },
           );
         }
+        const groups = TARGET_VIEW_SIZE / TARGET_VIEW_FILTER_GROUP;
+        encoder.compute({ label: "targetViewFilter" }, (pass) => pass.run(views.filter, { workgroups: [groups, groups, TARGET_VIEWS] }));
       }
       if (this.sheetDirty) {
         this.sheetDirty = false;
