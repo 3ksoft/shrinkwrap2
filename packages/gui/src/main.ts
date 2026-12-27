@@ -1,5 +1,5 @@
 import { createApp } from "vue";
-import App from "./App.vue";
 import "./style.css";
 
-createApp(App).mount("#app");
+const page = new URLSearchParams(location.search).has("studio") ? import("./studio/Studio.vue") : import("./App.vue");
+void page.then(({ default: App }) => createApp(App).mount("#app"));
