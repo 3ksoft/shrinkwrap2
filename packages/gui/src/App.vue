@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { VIS_HIST_MAX } from "@shrinkwrap/engine";
 import { OrbitCamera } from "./camera";
+import { SheetCamera } from "./sheetCamera";
 import Gizmo from "./Gizmo.vue";
 import HelpPanel from "./HelpPanel.vue";
 import CoverHistogram from "./CoverHistogram.vue";
@@ -69,11 +70,13 @@ const creaseOn = ref(true);
 const relaxOn = ref(true);
 /** Kolaps krótkich krawędzi zaraz po Surface Nets. */
 const collapseOn = ref(true);
-/** Rundy naprawy przecięć, igieł i odwróconych kolapsem krawędzi na końcu budowy; 0 wyłącza. */
-const REPAIRS = [0, 4, 8, 16, 32, 64, 128];
+/** Naprawa przecięć, igieł i odwróconych kolapsem krawędzi na końcu budowy. */
+const repairOn = ref(true);
+/** Limit rund naprawy przy włączonym `repairOn`. */
+const REPAIRS = [4, 8, 16, 32, 64, 128];
 const repairRounds = ref(128);
-watch(repairRounds, (value) => {
-  sw?.setRepair(value);
+watch([repairOn, repairRounds], () => {
+  sw?.setRepair(repairOn.value ? repairRounds.value : 0);
 });
 /** Upraszczanie QEM po ułożeniu folii. */
 const simplifyOn = ref(true);
@@ -152,7 +155,78 @@ watch(depthAware, (value) => renderer?.setDepthAware(value));
 /** Tolerancja testu głębi rzutu w rozrzutach dopasowania; mniejsza gasi rzut przy mniejszej niezgodności. */
 const depthTolerance = ref(SHEET_DEPTH_TOLERANCE);
 watch(depthTolerance, (value) => renderer?.setDepthTolerance(value));
-const sheetLarge = ref(false);
+const sheetDialog = ref<HTMLDialogElement>();
+const sheetSpec = shallowRef<SheetSpec>();
+const sheetViews = shallowRef<SheetViewRecord[]>([]);
+const reference = ref<SheetCamera | null>(null);
+const referenceIndex = ref(-1);
+const modelOpacity = ref(50);
+const sheetImage = computed(() => sheetOriginal.value && sheetPreview.value?.original || sheetPreview.value?.image);
+const referenceStyle = computed(() => {
+  const c = reference.value;
+  const entry = sheetSpec.value?.views[referenceIndex.value];
+  if (!c || !entry || !sheetImages) return;
+  const [x, y] = c.origin;
+  const [left, top, width, height] = entry.rect;
+  const image = sheetImages.aligned.image;
+  const vh = 100 / (c.span * c.view.scale);
+  return {
+    left: `calc(50% - ${x * vh}vh)`,
+    top: `calc(50% - ${y * vh}vh)`,
+    width: `${image.width * vh}vh`,
+    clipPath: `inset(${top * vh}vh ${(image.width - left - width) * vh}vh ${(image.height - top - height) * vh}vh ${left * vh}vh)`,
+  };
+});
+
+function showReference(index: number) {
+  const view = sheetViews.value[index];
+  if (!view?.enabled) {
+    reference.value = null;
+    referenceIndex.value = -1;
+    return;
+  }
+  if (!reference.value) reference.value = new SheetCamera(view);
+  reference.value.view = view;
+  referenceIndex.value = index;
+}
+
+function pickReference(event: MouseEvent) {
+  const image = event.currentTarget as HTMLImageElement;
+  const x = event.offsetX * image.naturalWidth / image.clientWidth;
+  const y = event.offsetY * image.naturalHeight / image.clientHeight;
+  const index = sheetSpec.value?.views.findIndex(({ rect: [left, top, w, h] }) =>
+    x >= left && x < left + w && y >= top && y < top + h);
+  if (index !== undefined && index >= 0) showReference(index);
+}
+
+function setSheetViews(views: SheetViewRecord[]) {
+  sheetViews.value = views;
+  renderer?.setSheetViews(views);
+  if (reference.value) showReference(referenceIndex.value);
+}
+
+function snap(axis: 0 | 1 | 2, sign: 1 | -1) {
+  const index = sheetSpec.value?.views.findIndex(v => v.camera[axis] * sign > 0.95 * Math.hypot(...v.camera)) ?? -1;
+  if (textureTab.value && index >= 0) {
+    showReference(index);
+    return;
+  }
+  showReference(-1);
+  camera.lookAlong(axis, sign);
+}
+const textureTab = ref(false);
+const canPrioritize = ref(false);
+const frontPriority = ref(0);
+const unlitSheet = ref(false);
+watch(frontPriority, (value) => { if (renderer) renderer.frontPriority = value / 100; });
+watch(unlitSheet, (value) => { if (renderer) renderer.unlitSheet = value; });
+function previewTexture() {
+  textureTab.value = true;
+  if (!foil.value) return;
+  ui.view.foil = "sheet";
+  foilVisible.value = true;
+  targetVisible.value = false;
+}
 /**
  * Poza rzutu z frontu (`fitSheetPose`) zamiast rejestracji z obwiedni: z `sheet.json` (`assets/pose.ts`), a gdy jej tam
  * nie ma, liczona tutaj po zaznaczeniu. Arkusz z zapisaną pozą włącza ją przy wczytaniu.
@@ -167,7 +241,7 @@ async function applyPose() {
   const state = sheetPose;
   if (!state || !renderer) return;
   if (!fitPose.value) {
-    renderer.setSheetViews(state.base);
+    setSheetViews(state.base);
     return;
   }
   if (!state.fitted) {
@@ -202,7 +276,7 @@ async function applyPose() {
         ? describePose(fits[0]!.pose, fits[0]!.focal, fits[0]!.iouBefore, fits[0]!.iou, false)
         : `${fits.length} views · IoU ${(100 * (fits.reduce((s, f) => s + f.iouBefore, 0) / fits.length)).toFixed(1)} → ${(100 * (fits.reduce((s, f) => s + f.iou, 0) / fits.length)).toFixed(1)} %`;
   }
-  if (fitPose.value) renderer.setSheetViews(state.fitted);
+  if (fitPose.value) setSheetViews(state.fitted);
 }
 watch(fitPose, () => void applyPose());
 /** Tryby wyświetlania celu i folii (widoczność osobno checkboxem); sheet i depth tylko z wgranym arkuszem. */
@@ -243,7 +317,7 @@ const lidOn = ref(false);
 watch(lidOn, (value) => sw?.setLid(value));
 /** Ustawienia budowy: folia jest nieaktualna, gdy różnią się od tych, z którymi ją zbudowano. */
 const settingsKey = computed(() =>
-  JSON.stringify([res.value, mudRes.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, strainOn.value, mapOn.value, membraneOn.value, holdOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairRounds.value, simplifyOn.value, flipOn.value, tolerance.value, faceBiasOn.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value, minFeature.value]),
+  JSON.stringify([res.value, mudRes.value, meshKind.value, pullOffset.value, wrapOn.value, edgeOn.value, strainOn.value, mapOn.value, membraneOn.value, holdOn.value, creaseOn.value, relaxOn.value, collapseOn.value, repairOn.value ? repairRounds.value : 0, simplifyOn.value, flipOn.value, tolerance.value, faceBiasOn.value, mudKind.value, carveDepth.value, narrowOn.value, smoothRounds.value, threshold.value, cutSide.value, cutAt.value, mirrorOn.value, lidOn.value, tunnelWidth.value, minFeature.value]),
 );
 const cutKey = computed(() => JSON.stringify([res.value, cutSide.value, cutAt.value]));
 const builtKey = ref("");
@@ -284,7 +358,10 @@ const foilIssues = computed(() => {
 let sw: ShrinkwrapEngine | null = null;
 let renderer: Renderer | null = null;
 const camera = new OrbitCamera();
-const actions = createActions(ui, { select: (ids) => sw?.select(ids), resetCamera: () => camera.reset(), build: () => void rebuildFoil() });
+const actions = createActions(ui, { select: (ids) => sw?.select(ids), resetCamera: () => {
+  if (reference.value) reference.value = new SheetCamera(reference.value.view);
+  else camera.reset();
+}, build: () => void rebuildFoil() });
 const run = (id: string) => actions.find((a) => a.id === id)?.run();
 let triCount = 0;
 let frame = 0;
@@ -292,6 +369,12 @@ let frame = 0;
 /** Arkusz rzutów obok modelu: `<model>.sheet.json` z obrazem i obwiedniami sylwetek; brak to brak arkusza. */
 async function loadSheet(url: string | null, mesh: TargetMesh) {
   sheetAvailable.value = false;
+  showReference(-1);
+  sheetSpec.value = undefined;
+  sheetViews.value = [];
+  textureTab.value = false;
+  frontPriority.value = 0;
+  unlitSheet.value = false;
   if (sheetPreview.value) URL.revokeObjectURL(sheetPreview.value.image);
   sheetPreview.value = null;
   renderer?.setSheet(null);
@@ -304,6 +387,7 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   // Serwer deweloperski na brakujący plik odpowiada 200 z index.html, więc liczy się typ treści.
   if (!response?.ok || !response.headers.get("content-type")?.includes("json")) return;
   const spec = (await response.json()) as SheetSpec;
+  canPrioritize.value = spec.views.length > 1 && spec.views.some(v => v.camera[2] > 0.8 * Math.hypot(...v.camera));
   const base = new URL(specUrl, location.href);
   const blob = await (await fetch(new URL(spec.image, base))).blob();
   // Głębia obrazu: uint16 LE (0 najdalej) → [0, 1]; bez niej rzut nie porównuje głębi.
@@ -315,6 +399,8 @@ async function loadSheet(url: string | null, mesh: TargetMesh) {
   const storedViews = spec.views.filter((v) => v.pose);
   const views = registerSheet(mesh.positions, { ...spec, views: spec.views.map(({ pose: _, ...view }) => view) });
   renderer.setSheet({ image: bitmap, views, ...(depth ? { depth } : {}) });
+  sheetSpec.value = spec;
+  sheetViews.value = views;
   const from = spec.alignedFrom;
   let original: Promise<SheetImage> | null = null;
   sheetImages = {
@@ -567,6 +653,11 @@ function onDrop(event: DragEvent) {
 const DRAG_EVENTS = { dragenter: onDragEnter, dragleave: onDragLeave, dragover: onDragOver, drop: onDrop } as const;
 
 function onKey(event: KeyboardEvent) {
+  if (sheetDialog.value?.open) return;
+  if (event.key === "Escape" && reference.value) {
+    showReference(-1);
+    return;
+  }
   // Tab przełącza obiekt także z fokusem na liście, a nie przenosi fokusu.
   if (event.key !== "Tab" && (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement)) return;
   const action = actions.find((a) => a.key === event.key);
@@ -587,7 +678,13 @@ function attachPointer(el: HTMLCanvasElement) {
     const dx = e.clientX - drag.x;
     const dy = e.clientY - drag.y;
     drag = { ...drag, x: e.clientX, y: e.clientY, moved: drag.moved + Math.abs(dx) + Math.abs(dy) };
-    if (drag.button === 0) camera.orbit(dx, dy);
+    if (drag.button === 0) {
+      const c = reference.value;
+      if (c) {
+        c.panX += dx * c.span / el.clientHeight;
+        c.panY += dy * c.span / el.clientHeight;
+      } else camera.orbit(dx, dy);
+    }
   });
   el.addEventListener("pointerup", (e) => {
     el.releasePointerCapture(e.pointerId);
@@ -601,14 +698,15 @@ function attachPointer(el: HTMLCanvasElement) {
         ui.selection = ids;
         sw?.select(ids);
       }
-      if (click === 2 && hit) camera.center(hit);
+      if (click === 2 && hit) (reference.value ?? camera).center(hit);
     });
   });
   el.addEventListener(
     "wheel",
     (e) => {
       e.preventDefault();
-      camera.zoom(e.deltaY);
+      if (reference.value) reference.value.zoom(e.deltaY, (e.offsetX - el.clientWidth / 2) / el.clientHeight, e.offsetY / el.clientHeight - 0.5);
+      else camera.zoom(e.deltaY);
     },
     { passive: false },
   );
@@ -633,7 +731,7 @@ function loop() {
       el.height = height;
     }
     Object.assign(renderer.view, ui.view, targetVisible.value ? {} : { target: "hidden" }, foil.value && foilVisible.value ? {} : { foil: "hidden" });
-    renderer.draw(camera, triCount);
+    renderer.draw(reference.value ?? camera, triCount);
   }
   frame = requestAnimationFrame(loop);
 }
@@ -666,7 +764,7 @@ onMounted(async () => {
     sw.setHold(holdOn.value);
     sw.setRelax(relaxOn.value);
     sw.setCollapse(collapseOn.value);
-    sw.setRepair(repairRounds.value);
+    sw.setRepair(repairOn.value ? repairRounds.value : 0);
     sw.setSimplify(simplifyOn.value);
     sw.setFlip(flipOn.value);
     sw.setFaceBias(faceBiasOn.value ? 1 : 0);
@@ -705,8 +803,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <canvas ref="canvas" />
-  <Gizmo :basis="gizmoBasis" @snap="(axis, sign) => camera.lookAlong(axis, sign)" />
+  <img v-if="reference" class="reference" :style="referenceStyle" :src="sheetImage" alt="" />
+  <canvas ref="canvas" :style="reference ? { opacity: modelOpacity / 100, cursor: 'grab' } : {}" />
+  <Gizmo :basis="reference?.view ?? gizmoBasis" @snap="snap" />
   <div class="header">
     <div class="header-pill">
       <div class="group" title="Tab">
@@ -780,7 +879,11 @@ onUnmounted(() => {
       </div>
       <div class="muted">{{ status }}</div>
     </section>
-    <section :class="{ off: !loaded }">
+    <div v-if="sheetPreview" class="tabs">
+      <button :class="{ active: !textureTab }" @click="textureTab = false; showReference(-1)">foil</button>
+      <button :class="{ active: textureTab }" @click="previewTexture">texture</button>
+    </div>
+    <section v-if="!textureTab" :class="{ off: !loaded }">
       <div class="title">2 · foil</div>
       <label title="finest voxel grid of the foil: higher follows more detail and takes longer">
         resolution
@@ -815,6 +918,10 @@ onUnmounted(() => {
         <select v-model.number="tolerance">
           <option v-for="t in TOLERANCES" :key="t" :value="t">{{ t }} %</option>
         </select>
+      </label>
+      <label title="collapse edges of self-intersecting, needle and flipped triangles at the end of the build">
+        repair
+        <input v-model="repairOn" type="checkbox" />
       </label>
       <label title="cut plane: everything on this side of it is removed after the mud is built, so the foil closes with a cap there; snapped to a voxel wall">
         cut
@@ -875,10 +982,10 @@ onUnmounted(() => {
           face bias
           <input v-model="faceBiasOn" type="checkbox" />
         </label>
-        <label title="at most this many rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build; once a round collapses nothing, the rest change nothing">
-          repair
+        <label v-if="repairOn" title="at most this many rounds of collapsing edges of self-intersecting, needle and flipped triangles at the end of the build; once a round collapses nothing, the rest change nothing">
+          repair rounds
           <select v-model.number="repairRounds">
-            <option v-for="n in REPAIRS" :key="n" :value="n">{{ n === 0 ? "off" : n }}</option>
+            <option v-for="n in REPAIRS" :key="n" :value="n">{{ n }}</option>
           </select>
         </label>
       </template>
@@ -888,25 +995,45 @@ onUnmounted(() => {
       <div v-if="building" class="progress" />
       <div class="muted">{{ buildInfo }}</div>
     </section>
-    <section :class="{ off: !foil || stale || building }">
-      <div class="title">3 · export</div>
-      <div class="row">
-        <button :disabled="!foil || building || exporting" title="download the foil as Wavefront OBJ" @click="exportObj">obj</button>
-        <button :disabled="!foil || building || exporting" title="download the foil as GLB with its colors baked into a texture (sheet colors when a sheet is loaded)" @click="exportGlb">glb + texture</button>
-      </div>
-      <div v-if="exporting" class="progress" />
-      <div v-if="exportInfo" class="muted">{{ exportInfo }}</div>
-    </section>
-    <template v-if="sheetPreview">
-      <div class="title" title="image projected onto the foil in the sheet display; click to enlarge">sheet</div>
-      <img
-        class="sheet-preview"
-        :class="{ large: sheetLarge }"
-        :src="sheetOriginal && sheetPreview.original ? sheetPreview.original : sheetPreview.image"
-        alt="sheet image"
-        @click="sheetLarge = !sheetLarge"
-      />
+    <section v-else-if="sheetPreview">
+      <div class="title">2 · texture</div>
+      <button class="sheet-preview" title="enlarge sheet" @click="sheetDialog?.showModal()">
+        <img :src="sheetImage" alt="sheet image" />
+      </button>
+      <dialog ref="sheetDialog" aria-label="projection sheet" @click="sheetDialog?.close()">
+        <img :src="sheetImage" alt="sheet image" title="click a view to use it as background" @click="pickReference" />
+      </dialog>
       <div class="muted">{{ sheetPreview.size }}</div>
+      <div class="title">background</div>
+      <div class="muted">pick a view or click an axis</div>
+      <div class="tabs">
+        <button v-for="(entry, i) in sheetSpec?.views" :key="i" :class="{ active: referenceIndex === i }"
+          @click="showReference(i)">{{ entry.name }}</button>
+      </div>
+      <template v-if="reference">
+        <label for="model-opacity">model opacity <output>{{ modelOpacity }} %</output></label>
+        <input id="model-opacity" v-model.number="modelOpacity" type="range" min="0" max="100" />
+        <div class="muted">drag to pan · wheel to zoom</div>
+        <div class="tabs">
+          <button @click="run('reset-camera')">fit · R</button>
+          <button @click="showReference(-1)">orbit · Esc</button>
+        </div>
+      </template>
+      <div class="title">preview</div>
+      <label>unlit<input v-model="unlitSheet" type="checkbox" /></label>
+      <label>wire<input v-model="ui.view.wire" type="checkbox" /></label>
+      <div class="title">projection · GLB</div>
+      <template v-if="canPrioritize">
+        <label title="Prefer the front image on front-facing surfaces. At 0% all views blend by angle.">
+          front priority
+          <output>{{ frontPriority }} %</output>
+        </label>
+        <input v-model.number="frontPriority" aria-label="front priority" type="range" min="0" max="100" />
+        <div class="tabs">
+          <button :class="{ active: frontPriority === 0 }" @click="frontPriority = 0">blend</button>
+          <button :class="{ active: frontPriority === 100 }" @click="frontPriority = 100">front</button>
+        </div>
+      </template>
       <label v-if="sheetPreview.profiles" title="Use side projections on the head in sheet preview and GLB texture export">
         head profiles
         <input v-model="headProfiles" type="checkbox" />
@@ -931,7 +1058,16 @@ onUnmounted(() => {
         <input v-model.number="depthTolerance" class="cut-at" type="range" min="0.5" max="8" step="0.25" />
         {{ depthTolerance.toFixed(2) }}
       </label>
-    </template>
+    </section>
+    <section :class="{ off: !foil || stale || building }">
+      <div class="title">3 · export</div>
+      <div class="row">
+        <button :disabled="!foil || building || exporting" title="download the foil as Wavefront OBJ" @click="exportObj">obj</button>
+        <button :disabled="!foil || building || exporting" title="download the foil as GLB with its colors baked into a texture (sheet colors when a sheet is loaded)" @click="exportGlb">glb + texture</button>
+      </div>
+      <div v-if="exporting" class="progress" />
+      <div v-if="exportInfo" class="muted">{{ exportInfo }}</div>
+    </section>
   </div>
   <!-- Po prawej: informacje (cel, folia), pod nimi skróty po kliknięciu `?`. -->
   <div class="side">
@@ -1012,6 +1148,14 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.reference {
+  position: fixed;
+  pointer-events: none;
+  user-select: none;
+}
+canvas {
+  position: relative;
+}
 .header {
   position: fixed;
   top: 12px;
@@ -1075,8 +1219,12 @@ svg circle.dot {
 }
 /* Etapy po lewej, od góry do dołu: model, budowa folii, eksport; etap bez wejścia jest przygaszony. */
 .stages {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: #475260 transparent;
+  accent-color: #ff9a38;
   left: 12px;
-  width: 230px;
+  width: 254px;
   max-height: calc(100vh - 24px);
   overflow-y: auto;
   flex-direction: column;
@@ -1166,16 +1314,37 @@ svg circle.dot {
   width: 110px;
 }
 /* Podgląd obrazu rzutu: przezroczystość na szachownicy, klik powiększa. */
+.tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
 .sheet-preview {
-  width: 150px;
+  padding: 0;
   cursor: zoom-in;
   border: 1px solid #2f3640;
   border-radius: 4px;
   background: repeating-conic-gradient(#20252c 0% 25%, #171b21 0% 50%) 50% / 16px 16px;
 }
-.sheet-preview.large {
-  width: 480px;
-  cursor: zoom-out;
+.sheet-preview img {
+  display: block;
+  width: 100%;
+  max-height: 150px;
+  object-fit: contain;
+}
+dialog {
+  background: #171b21;
+  border: 1px solid #475260;
+  padding: 0;
+}
+dialog::backdrop {
+  background: #000a;
+}
+dialog img {
+  display: block;
+  max-width: 90vw;
+  max-height: 85vh;
+  cursor: pointer;
 }
 /* Jak N-panel w Blenderze: informacje po prawej, pod nimi nic, gizmo w rogu. */
 /* Prawa kolumna: panel informacji, pod nim skróty. */
@@ -1187,6 +1356,16 @@ svg circle.dot {
   flex-direction: column;
   align-items: flex-end;
   gap: 8px;
+  max-height: calc(100vh - 128px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #475260 transparent;
+}
+@media (max-width: 1480px) {
+  .side {
+    top: 62px;
+    max-height: calc(100vh - 178px);
+  }
 }
 .info {
   position: static;

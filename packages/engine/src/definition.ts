@@ -333,14 +333,28 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
     clampCut: program("clampCut", { params: uniform(params), counts, verts }, { params: wideParams, includes: ["grid"] }),
     clearCutDepth: program("clearCutDepth", { params: uniform(params), cutDepth }, { params: wideParams, includes: ["grid"] }),
     splatCutDepth: program("splatCutDepth", { params: uniform(params), counts, verts: read(verts), tris: read(tris), cutDepth }, { includes: ["grid", "cutDepth"] }),
-    pullToCut: program("pullToCut", { params: uniform(params), counts, verts, cutDepth }, { params: wideParams, includes: ["grid", "cutDepth"] }),
+    pullToCut: program("pullToCut", { params: uniform(params), counts, verts, cutDepth, wrapVerts: read(wrapVerts) }, {
+      params: wideParams,
+      includes: ["grid", "cutDepth"],
+    }),
+    closeSeam: program("closeSeam", {
+      params: uniform(params),
+      counts,
+      verts,
+      edges: read(edges),
+      tris: read(tris),
+      adjacency: read(adjacency),
+      vertEdges: read(vertEdges),
+      edgeTriCount,
+      edgeTris: read(edgeTris),
+    }, { params: wideParams, includes: ["grid", "cap", "collapse", "cutDepth", "seam"] }),
     markSeam: program("markSeam", { params: uniform(params), counts, verts: read(verts), edges: read(edges), tris: read(tris), seam: vertClaim }, {
       params: wideParams,
-      includes: ["grid", "dead", "mirror"],
+      includes: ["grid", "dead", "cap", "mirror"],
     }),
     mirrorVerts: program("mirrorVerts", { params: uniform(params), counts, verts, edges: read(edges), tris: read(tris), seam: vertClaim }, {
       params: wideParams,
-      includes: ["grid", "dead", "mirror"],
+      includes: ["grid", "dead", "cap", "mirror"],
     }),
     mirrorEdges: program("mirrorEdges", {
       params: uniform(params),
@@ -351,10 +365,10 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       edgeTriCount,
       edgeTris: read(edgeTris),
       seam: vertClaim,
-    }, { params: wideParams, includes: ["grid", "dead", "mirror"] }),
+    }, { params: wideParams, includes: ["grid", "dead", "cap", "mirror"] }),
     mirrorTris: program("mirrorTris", { params: uniform(params), counts, verts: read(verts), edges: read(edges), tris, seam: vertClaim }, {
       params: wideParams,
-      includes: ["grid", "dead", "mirror"],
+      includes: ["grid", "dead", "cap", "mirror"],
     }),
     mirrorKeep: program("mirrorKeep", {
       params: uniform(params),
@@ -365,9 +379,9 @@ export function defineShrinkwrap(bundle: ShaderBundle = emptyShaderBundle()) {
       adjacency: read(adjacency),
       vertEdges: read(vertEdges),
       seam: vertClaim,
-    }, { params: wideParams, includes: ["grid", "dead", "mirror"] }),
+    }, { params: wideParams, includes: ["grid", "dead", "cap", "mirror"] }),
     startMirror: program("startMirror", { params: uniform(params), counts, verts: read(verts), edges: read(edges), tris: read(tris), meshStats, seam: vertClaim }, {
-      includes: ["grid", "dead", "mirror"],
+      includes: ["grid", "dead", "cap", "mirror"],
     }),
     finishMirror: program("finishMirror", { counts, compactCounts: read(compactCounts) }),
     // nearA jako maska korytarzy, żeby zachować keepTri do splatu na kratce folii.

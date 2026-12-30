@@ -1,6 +1,12 @@
 // Flipy wzdłuż grani (`proposeCrease`). Rundy w layout.ts (CREASE_ROUNDS).
 /** Najmniejszy spadek Σ l·θ czworokąta w h·rad, przy którym krawędź się flipuje. */
 const CREASE_GAIN: f32 = 0.05;
+/**
+ * Cos zagięcia najostrzejszej krawędzi wypukłej, którą flip jeszcze zabiera (60°). Ostrzejsza jest już granią: na krawędzi
+ * prostopadłościanu zagięcie folii waha się wokół 90°, a na części cieńszej od kratki (pręt, cienka płyta) dwa trójkąty
+ * krawędzi leżą po dwóch stronach tej części. Flip wciągnąłby wtedy przekątną c–d w cel albo przeprowadził ją przez część.
+ */
+const CREASE_FOLD: f32 = 0.5;
 
 /** Jednostkowa normalna trójkąta t; zero dla zdegenerowanego i za brzegiem (NO_IDX). */
 fn triNormal(t: u32) -> vec3f {

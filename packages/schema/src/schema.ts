@@ -260,6 +260,8 @@ export const $ = scope({
     previewNormal: "vec3f",
     previewOffset: "f32",
     wire: "u32",
+    frontPriority: "f32",
+    unlitSheet: "u32",
   },
 });
 

@@ -14,6 +14,7 @@ import {
   PULL_ROUNDS,
   RELAX_ROUNDS,
   COLLAPSE_ROUNDS,
+  SEAM_ROUNDS,
   SIMPLIFY_ROUNDS,
   REPAIR_ROUNDS,
   FLIP_ROUNDS,
@@ -731,18 +732,27 @@ export async function createEngine() {
           pass.run(programs.restEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
         });
       }
-      // Dociągnięcie do płaszczyzny odcięcia: wierzchołki widoczne z niej bliżej niż CUT_REACH idą na nią (mapa głębi zaślepki).
-      // Przed naprawą, która poprawia zagięcia przy przekroju.
+      // Dociągnięcie do płaszczyzny odcięcia: wierzchołki widoczne z niej bliżej niż CUT_REACH idą na nią (mapa głębi zaślepki),
+      // poza tymi na powierzchni odwróconej od niej (normalne z krawędzi → trójkąty). Przed naprawą, która poprawia zagięcia
+      // przy przekroju.
       if (plane) {
         await stage("cut", (pass) => {
+          pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
+          pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+          pass.run(programs.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
           pass.run(programs.clearCutDepth, { workgroups: wideWorkgroups(res * res) });
           pass.run(programs.splatCutDepth, { indirectBuffer: resources.triDispatch });
           pass.run(programs.pullToCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
-          // Lustro: zaślepka wylatuje, reszta dostaje odbitą kopię zszytą na szwie, potem kompaktowanie i CSR; naprawa,
-          // pomiary i rzut arkusza idą już na pełnej siatce.
-          if (mirror) {
-            pass.run(programs.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
-            pass.run(programs.linkEdges, { indirectBuffer: resources.triDispatch });
+        });
+        // Lustro: zaślepka domknięta tam, gdzie styka się sama ze sobą krawędzią albo wierzchołkiem, i bez dołków wylatuje, a reszta
+        // dostaje odbitą kopię zszytą na szwie, potem kompaktowanie i CSR; naprawa, pomiary i rzut arkusza idą już na pełnej siatce.
+        // Krawędź → trójkąty i czysty szew (`clearFlips`) są sprzed dociągnięcia, które topologii nie zmienia.
+        if (mirror) {
+          await stage("mirror", (pass) => {
+            for (let round = 0; round < SEAM_ROUNDS; round++) {
+              pass.run(programs.closeSeam, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+              pass.run(programs.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
+            }
             pass.run(programs.markSeam, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) });
             pass.run(programs.mirrorVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) });
             pass.run(programs.mirrorEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) });
@@ -759,8 +769,8 @@ export async function createEngine() {
             pass.run(programs.finishMirror, { items: 1 });
             pass.run(programs.prepareDispatch, { items: 1 });
             adjacency(pass);
-          }
-        });
+          });
+        }
       }
       // Naprawa: kontrola folii, potem kolaps krawędzi trójkątów przecinających się, igieł i odwróconych (lokalna
       // decymacja), z kompaktowaniem i nowym CSR.

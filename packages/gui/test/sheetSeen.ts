@@ -161,6 +161,27 @@ const check = (ok: boolean, text: string) => {
   check(green(await shot(camera, target.indices.length / 3), 0.25) < -160, "podmiana obrazu arkusza");
   renderer.setSheetImage(solid(SIZE, SIZE, [0, 1, 0], () => true));
   check(green(await shot(camera, target.indices.length / 3), 0.25) > 160, "powrót do pierwszego obrazu");
+  // Sfera przy 35° od +Z ma cos ≈ 0.82 z przodu i 0.57 z boku. Oba rzuty kryją.
+  const pair = solid(2 * SIZE, SIZE, [1, 0, 0], () => true);
+  for (let y = 0; y < SIZE; y++) for (let x = SIZE; x < 2 * SIZE; x++) {
+    pair.data.set([0, 255, 0, 255], 4 * (y * 2 * SIZE + x));
+  }
+  renderer.setSheet({ image: pair, views: [view, { ...view, right: [0, 0, -1], forward: [-1, 0, 0], pixel: [1.5 * SIZE, SIZE / 2] }] });
+  renderer.unlitSheet = true;
+  camera.yaw = Math.PI / 4;
+  const at = (pixels: Uint8Array, angle: number) => pixel(pixels, ...project(camera, [
+    (R + s) * Math.sin(angle), 0, (R + s) * Math.cos(angle),
+  ]));
+  const mixed = await shot(camera, target.indices.length / 3);
+  renderer.frontPriority = 1;
+  const priority = await shot(camera, target.indices.length / 3);
+  for (const degrees of [33, 35, 37]) {
+    const angle = degrees * Math.PI / 180;
+    check(at(mixed, angle)[1] > 45 && at(priority, angle)[0] > 245 && at(priority, angle)[1] < 10, `priorytet przodu przy ${degrees}°`);
+  }
+  check(at(priority, 1.4)[1] > 230, "przy ślizgowym przodzie zostaje profil");
+  renderer.frontPriority = 0;
+  renderer.unlitSheet = false;
   renderer.view.foil = "depth";
   renderer.view.wire = true;
 }

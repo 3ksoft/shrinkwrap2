@@ -19,6 +19,7 @@ import { LIMITS, SKIN_FLOOR, VIS_HIST_MAX } from "@shrinkwrap/engine";
 import { $ } from "@shrinkwrap/schema";
 import type { CutPlane, ShrinkwrapEngine } from "./engine";
 import type { OrbitCamera } from "./camera";
+import { SheetCamera } from "./sheetCamera";
 import { PALETTE_WGSL } from "./palette";
 import { DISABLED, SHEET_VIEWS, type SheetViewRecord } from "./sheet";
 
@@ -1046,6 +1047,7 @@ fn seamOffset(p: vec3f) -> vec3f {
 const SHEET_COLOR = /* wgsl */ `
 if (camera.foilSource == ${FOIL.sheet}u) {
     var sum = vec3f(0.0);
+    var front = vec4f(0.0);
     var weight = 0.0;
     var cover = 0.0;
     for (var k = 0u; k < ${SHEET_VIEWS}u; k++) {
@@ -1055,16 +1057,23 @@ if (camera.foilSource == ${FOIL.sheet}u) {
         let sheet = sheetSample(k, world, sheetMajority(accept));
         if (sheet.a == 0.0) { continue; }
         let c = sheetFacing(k, world, normal);
+        // Przód (+Z) przejmuje kolor tylko tam, gdzie jest widoczny i nie jest ślizgowy.
+        // Waga zawiera maskę i zgodę głębi, więc odrzucony przód nie wygasza profilu.
+        let confidence = smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, c) * sheet.a;
+        if (sheetViews[k].forward.z < -0.8) {
+            if (confidence > front.a) { front = vec4f(sheet.rgb, confidence); }
+        }
         let w = c * c * sheet.a;
         sum += w * sheet.rgb;
         weight += w;
-        cover = max(cover, smoothstep(${SHEET_COVER_LO}, ${SHEET_COVER_HI}, c) * sheet.a);
+        cover = max(cover, confidence);
     }
     let texel = targetProjected(world, normal);
     // Tekstura celu w barwach rzutu: dopasowanie na całą teksturę i różnica przy brzegu rzutu (szew).
     let fitted = clamp(sheetFit.offset + sheetFit.scale * texel.rgb + seamOffset(world), vec3f(0.0), vec3f(1.0));
     let surface = select(vec3f(0.72, 0.74, 0.78), fitted, camera.appearance != ${COLOR.gray}u && texel.a > 0.0);
-    base = mix(surface, sum / max(weight, 1e-6), select(0.0, cover, weight > 0.0));
+    let projected = mix(sum / max(weight, 1e-6), front.rgb, camera.frontPriority * front.a);
+    base = mix(surface, projected, select(0.0, cover, weight > 0.0));
     alpha = 1.0;
 }
 if (camera.foilSource == ${FOIL.model}u) {
@@ -1261,6 +1270,7 @@ if (camera.foilSource == ${FOIL.held}u) {
 }
 ${SHEET_COLOR}
 var shaded = base * (0.45 + 0.55 * abs(dot(normal, toEye)));
+if (camera.unlitSheet != 0u && camera.foilSource == ${FOIL.sheet}u) { shaded = base; }
 shaded = mix(shaded, vec3f(0.85, 0.95, 1.0), wire * select(1.0, 0.2, camera.foilSource != ${FOIL.glass}u));
 if (camera.activeObject == ${OBJECT.foil}u) {
     let lit = highlight(shaded, ids, bary, fw);
@@ -1344,6 +1354,8 @@ export class Renderer {
   /** Widoki wgranego arkusza z flagą głębi z `setSheet` (bez głębi obrazu 0). */
   private sheetViewRecords: SheetViewRecord[] = [];
   private headProfiles = true;
+  frontPriority = 0;
+  unlitSheet = false;
   /** Środek przejścia `fadeY` boków głowy w Y modelu (szerokość z arkusza); null bierze `fadeY` z arkusza. */
   private profileFrom: number | null = null;
   /** Rzut porównuje głębię obrazu z celem (`SheetView.depth`); wyłączony rzuca arkusz na powierzchnię bez tej zgody. */
@@ -1881,7 +1893,7 @@ export class Renderer {
       const errors = failure && "errors" in failure ? (failure.errors ?? []).map((e) => `${e.lineNum}:${e.linePos} ${e.message}`) : [];
       throw new Error(`renderer failed to compile:\n${errors.join("\n")}`);
     }
-    context?.configure({ device, format: engine.canvasFormat, alphaMode: "opaque" });
+    context?.configure({ device, format: engine.canvasFormat, alphaMode: "premultiplied" });
     const baking = { program: bake, verts: bakeVerts, indices: bakeIndices };
     const renderer = new Renderer(device, context, engine, program, { program: foil, check: foilCheckProgram, draw: resources.triDraw.gpu }, { target: targetPick, foil: foilPick }, { depthProgram: sheetDepth, fitSample, fitFinalize, seam: { sample: seamSample, resolve: seamResolve, diffuse: seamDiffuse, grid: seamGrid, clear: [seamA, seamB] }, depthTile, depthTilePrior, depthFinalize, triAccept: triAcceptPass, corners: { clear: vertClear, accept: vertAccept, write: corners }, depthTiles: sheetDepthTiles, imageDepth: sheetImageDepth, triDispatch, fit: sheetFit, views: sheetViews, texture: sheetTexture, depth: sheetSeen }, camera, { data: targetData, texture: baseColor, views: { program: targetViewProgram, filter: targetViewFilter, depth: targetViewDepth, raw: targetViewRaw } }, baking, previewProgram);
     renderer.writeSheetViews(Array.from({ length: SHEET_VIEWS }, () => DISABLED));
@@ -2039,7 +2051,7 @@ export class Renderer {
     this.device.queue.writeBuffer(this.baking.verts.gpu, 0, verts);
     this.device.queue.writeBuffer(this.baking.indices.gpu, 0, mesh.indices);
     const source = this.sheetLoaded ? FOIL.sheet : this.colorSource !== COLOR.gray ? FOIL.model : FOIL.solid;
-    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil, previewNormal: [0, 0, 0], previewOffset: 0, wire: 0 });
+    this.camera.write({ viewProj: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], eye: [0, 0, 0], mode: 1, colorSource: this.colorSource, foilSource: source, appearance: this.colorSource, activeObject: OBJECT.foil, previewNormal: [0, 0, 0], previewOffset: 0, wire: 0, frontPriority: this.frontPriority, unlitSheet: 0 });
     const { width, height } = mesh;
     const target = this.device.createTexture({ size: [width, height], format: "rgba8unorm", usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
     const row = Math.ceil((4 * width) / 256) * 256;
@@ -2099,11 +2111,11 @@ export class Renderer {
     }
   }
 
-  draw(camera: OrbitCamera, triCount: number): void {
+  draw(camera: OrbitCamera | SheetCamera, triCount: number): void {
     if (this.context) this.render(this.context.getCurrentTexture(), camera, triCount);
   }
 
-  render(texture: GPUTexture, camera: OrbitCamera, triCount: number): void {
+  render(texture: GPUTexture, camera: OrbitCamera | SheetCamera, triCount: number): void {
     if (!this.depth || this.depth.width !== texture.width || this.depth.height !== texture.height) {
       this.depth?.destroy();
       this.pickTexture?.destroy();
@@ -2139,6 +2151,8 @@ export class Renderer {
       previewNormal: this.preview?.normal ?? [0, 0, 0],
       previewOffset: this.preview?.offset ?? 0,
       wire: view.wire ? 1 : 0,
+      frontPriority: this.frontPriority,
+      unlitSheet: this.unlitSheet ? 1 : 0,
     });
     const visible = { target: view.target !== "hidden" && triCount > 0, foil: view.foil !== "hidden" };
     const drawObject = (pass: { setPipeline(program: unknown): void; draw(count: number): void; drawIndirect(buffer: GPUBuffer, offset: number): void }, name: ObjectName, program: unknown) => {
@@ -2216,7 +2230,7 @@ export class Renderer {
       encoder.render(
         {
           colorAttachments: [
-            { view: texture.createView(), clearValue: { r: 0.06, g: 0.07, b: 0.085, a: 1 }, loadOp: "clear", storeOp: "store" },
+            { view: texture.createView(), clearValue: camera instanceof SheetCamera ? [0, 0, 0, 0] : [0.06, 0.07, 0.085, 1], loadOp: "clear", storeOp: "store" },
           ],
           depthStencilAttachment: {
             view: this.depth!.createView(),

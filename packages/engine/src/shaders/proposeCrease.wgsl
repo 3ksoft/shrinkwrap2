@@ -2,7 +2,8 @@
   // spadek Σ l·θ (długość razy kąt między normalnymi) po pięciu krawędziach czworokąta: przekątnej i czterech
   // brzegach, każdy z trójkątem po drugiej stronie (`triNeighbors`). Przekątna przecinająca grań na skos łamie
   // się na czterech brzegach, przekątna wzdłuż grani tylko na sobie. Warunki: zysk co najmniej CREASE_GAIN · h,
-  // stopnie a i b ≥ 5 (jak w `proposeFlips`), nowe trójkąty zgodnie zorientowane ze starymi, jakość nie spada
+  // stopnie a i b ≥ 5 (jak w `proposeFlips`), nowe trójkąty zgodnie zorientowane ze starymi, a–b nie jest krawędzią
+  // wypukłą ostrzejszą niż CREASE_FOLD (flip wypukłej krawędzi wciąga powierzchnię do środka), jakość nie spada
   // poniżej min(SIMPLIFY_QUALITY, dawna), a środek c–d i środki nowych trójkątów leżą co najmniej
   // SIMPLIFY_CLEARANCE · offset dociągania od celu. Zysk trafia do `edgeFlip`, zgłasza go `claimFlips`.
   let k = gid.y * nwg.x * 64u + gid.x;
@@ -40,6 +41,8 @@
   if (dot(n0, n0) < 1e-30 || dot(n1, n1) < 1e-30 || dot(m0, m0) < 1e-30 || dot(m1, m1) < 1e-30) { return; }
   let u0 = normalize(n0);
   let u1 = normalize(n1);
+  // d pod płaszczyzną (a, b, c): a–b jest wypukła, a nowa powierzchnia to spód czworościanu a, b, c, d.
+  if (dot(pd - pa, n0) < 0.0 && dot(u0, u1) < CREASE_FOLD) { return; }
   let v0 = normalize(m0);
   let v1 = normalize(m1);
   let lac = distance(pa, pc);

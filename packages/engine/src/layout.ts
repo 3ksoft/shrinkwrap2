@@ -41,6 +41,11 @@ export const CREASE_ROUNDS = 4;
 export const COLLAPSE_EDGE = 0.1;
 export const COLLAPSE_ROUNDS = 3;
 /**
+ * Rundy domykania zaślepki przed lustrem (`closeSeam`, `commitRelax`): wierzchołki przy cięciwach i ściśniętych wierzchołkach
+ * szwu oraz dna dołków w zaślepce idą na ścianę. Runda bez zmian zostawia siatkę bez zmian; pistolet przy 32 zbiega w 3.
+ */
+export const SEAM_ROUNDS = 8;
+/**
  * Rundy upraszczania QEM po dociągnięciu (kolaps do punktu najmniejszego kosztu, gdy koszt ≤ tolerancja²
  * z widoczności, z kontrolą wachlarza i odstępu od celu); stałe kontroli w `includes/simplify.wgsl`. Zwycięzca
  * rundy ma całe otoczenie obu końców dla siebie, więc runda zwija najwyżej ok. 3 % wierzchołków.
@@ -201,6 +206,7 @@ export const SHADER_NAMES = [
   "clearCutDepth",
   "splatCutDepth",
   "pullToCut",
+  "closeSeam",
   "markSeam",
   "mirrorVerts",
   "mirrorEdges",
@@ -333,7 +339,7 @@ export const SHADER_NAMES = [
 ] as const;
 export type ShaderName = (typeof SHADER_NAMES)[number];
 
-export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "mirror", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "crease", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap", "tunnel"] as const;
+export const INCLUDE_NAMES = ["geometry", "grid", "density", "reduce", "mesh", "edge", "field", "visibility", "argmin", "jump", "octree", "nets", "carve", "carveLines", "gap", "gapField", "cover", "coverWalk", "check", "pull", "pullStart", "pullScale", "scan", "relax", "flip", "dead", "collapse", "collapseKey", "collapseFan", "collapseWin", "collapseApply", "cutDepth", "cap", "mirror", "seam", "compact", "tolerance", "quadric", "fan", "clearance", "simplify", "crease", "repairFan", "targetBins", "targetRange", "targetNear", "wrapPushScale", "wrap", "tunnel"] as const;
 export type IncludeName = (typeof INCLUDE_NAMES)[number];
 
 export const BUFFER_LABELS = {

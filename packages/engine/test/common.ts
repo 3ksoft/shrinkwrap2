@@ -1,6 +1,6 @@
 import { create, globals } from "webgpu";
 import { defineShrinkwrapFromArtifact } from "../src/artifact";
-import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SCALE_ROUNDS, MAP_ROUNDS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CREASE_ROUNDS, CELL_GROUP, JUMP_STEPS, targetBinRes, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, TUNNEL_ROUNDS, COMPONENT_ROUNDS, wideWorkgroups } from "../src/layout";
+import { ADAPT_LEVELS, ADAPT_TOLERANCE, BALANCE_ROUNDS, CHECK_BIN, COLLAPSE_ROUNDS, LIMITS, REPAIR_ROUNDS, SEAM_ROUNDS, SIMPLIFY_ROUNDS, WRAP_ITERATIONS, WRAP_SCALE_ROUNDS, MAP_ROUNDS, WRAP_SUBSTEPS, PULL_OFFSET, PULL_ROUNDS, RELAX_ROUNDS, FLIP_ROUNDS, CREASE_ROUNDS, CELL_GROUP, JUMP_STEPS, targetBinRes, LINE_GROUP, SYM_LEVELS, UNIFORM_STRIDE, CARVE_WIDTH, VIEW_CONE, CARVE_LINES, CARVE_DEPTH, CARVE_SMOOTH, TUNNEL_ROUNDS, COMPONENT_ROUNDS, wideWorkgroups } from "../src/layout";
 import { cube, icosphere, polyhedronOffset, twoSpheres, twoSpheresOffset, type Mesh, type Vec3 } from "./shapes";
 
 export * from "./shapes";
@@ -297,17 +297,28 @@ export const adjacencyPasses = (): [string, PassBody][] => [
   ["sortAdjacency", (pass) => pass.run(p.sortAdjacency, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
 ];
 
-/** Dociągnięcie do płaszczyzny odcięcia: mapa głębi zaślepki i wierzchołki widoczne z płaszczyzny do CUT_REACH na ścianę. */
+/**
+ * Dociągnięcie do płaszczyzny odcięcia: krawędź → trójkąty i normalne wierzchołków, mapa głębi zaślepki, wierzchołki widoczne
+ * z płaszczyzny do CUT_REACH na ścianę (poza tymi na powierzchni odwróconej od niej).
+ */
 export const cutPasses = (res: number): [string, PassBody][] => [
+  ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
+  ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+  ["foilNormals", (pass) => pass.run(p.foilNormals, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
   ["clearCutDepth", (pass) => pass.run(p.clearCutDepth, { workgroups: wideWorkgroups(res * res) })],
   ["splatCutDepth", (pass) => pass.run(p.splatCutDepth, { indirectBuffer: r.triDispatch })],
   ["pullToCut", (pass) => pass.run(p.pullToCut, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
 ];
 
-/** Lustro względem płaszczyzny odcięcia: krawędź → trójkąty, kopie i martwe elementy, kompaktowanie, CSR. */
+/**
+ * Lustro względem płaszczyzny odcięcia po `cutPasses` (krawędź → trójkąty i czysty szew z nich): domknięcie zaślepki, kopie
+ * i martwe elementy, kompaktowanie, CSR.
+ */
 export const mirrorPasses = (): [string, PassBody][] => [
-  ["clearFlips", (pass) => pass.run(p.clearFlips, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],
-  ["linkEdges", (pass) => pass.run(p.linkEdges, { indirectBuffer: r.triDispatch })],
+  ...Array.from({ length: SEAM_ROUNDS }).flatMap((): [string, PassBody][] => [
+    ["closeSeam", (pass) => pass.run(p.closeSeam, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+    ["commitRelax", (pass) => pass.run(p.commitRelax, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
+  ]),
   ["markSeam", (pass) => pass.run(p.markSeam, { workgroups: wideWorkgroups(LIMITS.MAX_TRIS) })],
   ["mirrorVerts", (pass) => pass.run(p.mirrorVerts, { workgroups: wideWorkgroups(LIMITS.MAX_VERTS) })],
   ["mirrorEdges", (pass) => pass.run(p.mirrorEdges, { workgroups: wideWorkgroups(LIMITS.MAX_EDGES) })],

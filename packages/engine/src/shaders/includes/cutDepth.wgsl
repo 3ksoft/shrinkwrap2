@@ -6,6 +6,11 @@
 const CUT_REACH: f32 = 2.0;
 /** Zapas widoczności w h: wierzchołek jest widoczny, gdy nic w jego tekselu nie leży bliżej ściany o więcej niż tyle. */
 const CUT_SEEN: f32 = 0.5;
+/**
+ * Wierzchołek, którego normalna ma z normalną płaszczyzny iloczyn poniżej −CUT_FACING (powierzchnia odwrócona od ściany, np.
+ * zewnętrzny bok części cieńszej niż CUT_REACH), nie idzie na ścianę: leżałby na zaślepce odwrócony, z zerową grubością.
+ */
+const CUT_FACING: f32 = 0.0;
 
 /** Oś normalnej i dwie osie płaszczyzny (normalna osiowa). */
 fn cutAxes() -> vec3<u32> {

@@ -67,6 +67,9 @@ const sheetPng = join(outDir, `${id}_mv4_sheet.png`);
 if (values.force || !existsSync(sheetPng)) {
   magick(
     ...VIEWS.flatMap((v) => ["(", cutouts[v.name]!, "-bordercolor", "none", "-border", "16x0", ")"]),
+    // Domyślne tło jest białe i kryjące: pod niższymi widokami zostawał pasek, który zlepiał sylwetki w `sheet-spec.ts`.
+    "-background",
+    "none",
     "+append",
     sheetPng,
   );
